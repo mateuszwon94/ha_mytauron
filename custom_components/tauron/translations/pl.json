@@ -6,7 +6,7 @@
       "reconfigure": {"title": "Zmień dane logowania", "data": {"username": "Login", "password": "Hasło"}}
     },
     "error": {"invalid_auth": "Nie udało się zalogować. Sprawdź dane logowania.", "cannot_connect": "Nie udało się pobrać danych z Taurona.", "already_configured": "To konto zostało już skonfigurowane.", "account_mismatch": "Nowy login nie ma tego samego zestawu płatników.", "cannot_verify_account": "Nie można potwierdzić tożsamości konta. Najpierw przywróć połączenie z obecnym kontem."},
-    "abort": {"already_configured": "To konto zostało już skonfigurowane.", "reauth_successful": "Dane logowania zostały zaktualizowane."}
+    "abort": {"already_configured": "To konto zostało już skonfigurowane.", "reauth_successful": "Dane logowania zostały zaktualizowane.", "reconfigure_successful": "Dane logowania zostały zmienione."}
   },
   "options": {
     "step": {"init": {"title": "Ustawienia", "data": {"update_interval_hours": "Interwał odświeżania (godziny)"}}},

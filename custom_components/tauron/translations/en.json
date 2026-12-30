@@ -6,7 +6,7 @@
       "reconfigure": {"title": "Change login details", "data": {"username": "Username", "password": "Password"}}
     },
     "error": {"invalid_auth": "Authentication failed. Check your credentials.", "cannot_connect": "Unable to retrieve Tauron data.", "already_configured": "This account is already configured.", "account_mismatch": "The new login does not have the same set of payers.", "cannot_verify_account": "Cannot verify the account identity. Restore the existing account connection first."},
-    "abort": {"already_configured": "This account is already configured.", "reauth_successful": "Credentials updated."}
+    "abort": {"already_configured": "This account is already configured.", "reauth_successful": "Credentials updated.", "reconfigure_successful": "Login details changed."}
   },
   "options": {
     "step": {"init": {"title": "Options", "data": {"update_interval_hours": "Update interval (hours)"}}},
