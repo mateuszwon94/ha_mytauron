@@ -1,76 +1,201 @@
-# Tauron Home Assistant integration
+# Mój Tauron dla Home Assistant
 
-Initial development setup for validating the read-only `tauron-api` client against a Tauron eBOK account.
+<img src="custom_components/tauron/brand/icon.png" alt="Logo TAURON" width="96" align="right">
 
-## Home Assistant custom integration
+[![Wydanie](https://img.shields.io/github/v/release/mateuszwon94/ha_mytauron?label=wydanie)](https://github.com/mateuszwon94/ha_mytauron/releases/latest)
+[![Licencja](https://img.shields.io/github/license/mateuszwon94/ha_mytauron?label=licencja)](LICENSE)
 
-Copy `custom_components/tauron` to the `custom_components/tauron` directory in the Home Assistant configuration directory and restart Home Assistant. Then select **Settings > Devices & services > Add integration > Mój Tauron** and enter the portal credentials. This is an unofficial integration that depends on the structure of `moj.tauron.pl` and has been developed against Home Assistant Core 2026.11.3.
+Salda, płatności i faktury z portalu [Mój TAURON](https://moj.tauron.pl) w Twoim Home Assistant. Zobaczysz, ile i do kiedy masz zapłacić, ile energii obejmuje ostatnia faktura i z czego składa się jej kwota.
 
-Home Assistant needs to install `tauron-api==0.1.0` in its own environment. pypdf 6.21.4 is bundled in `custom_components/tauron/_vendor` because all integrations share one environment, and another integration may require an incompatible version. To update the copy, run `python -m pip download --no-deps pypdf==VERSION`, then `python scripts/vendor_pypdf.py WHEEL_FILE`. The local Windows venv is separate from Home Assistant's runtime.
+**Co zyskujesz:**
 
-Each payer has sensors for all four balances, the next payment and its due date, open-invoice count, and the sum of open documents. The unread-message count is for the account inbox and is shown on every payer device; messages are never opened or marked as read. If a message's read status is unknown or the inbox cannot be retrieved, the count is unknown. A force refresh button on each payer updates the entire account immediately, without clearing the PDF cache. Each known usage point has its own device connected to the payer and its own invoice sensors when a PDF can be matched unambiguously. Invoice metadata, candidate billing dates and costs are also available as attributes of the latest-invoice sensor; corresponding individual sensors can be enabled in the entity registry. Invoices that cannot be matched are not exposed on the payer device. Four additional usage point sensors, disabled by default, show the latest correction invoice (FK): its amount, issue date, number, and the number of the corrected invoice. Correction amounts are not included in the latest-invoice values or costs. The corrected invoice number is unknown unless the PDF references exactly one archived invoice. Obsolete payer invoice entities from earlier versions are removed; update any automations that used them to reference the appropriate usage point entities. The list of open documents is queried separately from the invoice count; if the portal does not provide usable data, these sensors are unknown rather than incorrectly reporting zero.
+- 💰 saldo, zaległości i termin następnej płatności
+- 🧾 ostatnią fakturę ze zużyciem i okresem rozliczeniowym
+- 📊 podział kosztów na część stałą i zmienną oraz sprzedaż i dystrybucję
+- 🏠 obsługę wielu płatników i punktów poboru na jednym koncie
+- 🔒 dostęp tylko do odczytu: integracja niczego nie opłaca ani nie zmienia na koncie
 
-Updates run every six hours by default. Change the interval in the integration's **Configure** options, in whole hours with a minimum of one hour. Reconfiguring the entry from its menu updates the login and password without removing entities; a changed login must have the same set of payers, verified against the loaded account, to avoid attaching existing entities to a different account. Recent invoices are inspected newest-first, across archive pages, until the newest identifiable invoice for every point is found. The first update may download many PDFs if several points have different invoice dates. A PDF that cannot be read, does not identify a known point, or refers to several points is not assigned speculatively; unresolved points remain unknown. A billing period is exposed only when the PDF contains one unique date range, which is a candidate rather than a guaranteed billing period. Older invoices may use estimated VAT allocation, identified by the `vat_method` attribute. Session cookies and parsed PDF results are cached in `.storage`; no PDF files are retained. When costs cannot be parsed, the partial result is cached and analysis retried after one day. The integration does not import historical invoice statistics.
+> [!NOTE]
+> To nieoficjalna integracja, niezwiązana z firmą TAURON. Korzysta ze strony `moj.tauron.pl`, więc zmiany w portalu mogą wymagać jej aktualizacji.
 
-After installation, verify the payer balances and next payment against the portal, then compare the latest invoice number, amount, dates, usage point and cost breakdown with the PDF. Enable additional disabled sensors in the entity settings as needed. Protect Home Assistant configuration and backups: config entries contain credentials and the session cache grants account access.
+## Instalacja
 
-## Environment
+Potrzebujesz konta w portalu [Mój TAURON](https://moj.tauron.pl). Integracja powstała i była rozwijana na Home Assistant 2026.11.3.
 
-The virtual environment uses Python 3.14.3, which meets the current Home Assistant Core requirement (Python 3.14.2 or newer) and `tauron-api`'s Python 3.10+ requirement.
+### Marketplace (zalecane, Home Assistant 2026.11 lub nowszy)
 
-Do not put Tauron credentials or session cookies in this repository.
+[![Otwórz to repozytorium w Marketplace w swoim Home Assistant.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=mateuszwon94&repository=ha_mytauron&category=integration)
 
-In PowerShell, from this repository:
+1. Kliknij przycisk powyżej i otwórz stronę integracji w swoim Home Assistant.
+2. Zainstaluj integrację.
+3. Jeśli Home Assistant poprosi o restart, uruchom go ponownie.
+
+<details>
+<summary>Przycisk nie działa? Dodaj repozytorium ręcznie</summary>
+
+1. Przejdź do **Ustawienia** > **Marketplace**.
+2. W prawym górnym rogu wybierz dodawanie z linku (**Add from link**).
+3. Wklej `https://github.com/mateuszwon94/ha_mytauron` i potwierdź. Home Assistant może poprosić o połączenie z kontem GitHub.
+4. Znajdź **Mój Tauron** na liście i zainstaluj.
+
+</details>
+
+### Ręcznie
+
+1. Pobierz kod źródłowy (**Source code**) z [najnowszego wydania](https://github.com/mateuszwon94/ha_mytauron/releases/latest) i rozpakuj go.
+2. Skopiuj cały katalog `custom_components/tauron` do `/config/custom_components/tauron`.
+3. Uruchom ponownie Home Assistant.
+
+## Konfiguracja
+
+[![Dodaj integrację Mój Tauron do swojego Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=tauron)
+
+1. Kliknij przycisk powyżej albo przejdź do **Ustawienia** > **Urządzenia oraz usługi** > **Dodaj integrację** i wyszukaj **Mój Tauron**.
+2. Podaj login i hasło do portalu Mój TAURON.
+3. Gotowe. Pierwsze pobieranie może chwilę potrwać, bo integracja analizuje faktury PDF.
+
+Dane odświeżają się **co 6 godzin**. Interwał zmienisz w opcjach integracji (minimum to 1 godzina), a przycisk **Wymuś odświeżenie** pobiera dane od razu.
+
+Po zmianie hasła lub loginu użyj opcji ponownej konfiguracji w menu integracji. Encje i ich historia zostaną zachowane.
+
+## Dostępne dane
+
+Każdy płatnik i każdy punkt poboru to osobne urządzenie w Home Assistant. Sensory oznaczone ⚪ są domyślnie wyłączone; włączysz je w ustawieniach encji.
+
+### Płatnik
+
+| Sensor | Opis |
+| --- | --- |
+| Saldo | Saldo całkowite |
+| Saldo przeterminowane, bieżące i razem | Zaległości, bieżące należności i ich suma |
+| Należności i odsetki ⚪ | Składniki każdego z powyższych sald |
+| Następna płatność i jej termin | Ile i do kiedy zapłacić |
+| Liczba otwartych faktur | Faktury oczekujące na rozliczenie |
+| Kwota otwartych dokumentów | Łączna kwota do zapłaty |
+| Nieprzeczytane wiadomości konta | Wspólne dla całego konta |
+
+### Punkt poboru
+
+| Sensor | Opis |
+| --- | --- |
+| Numer punktu poboru | Numer PPE |
+| Adres, medium, taryfa, moc umowna, numer licznika ⚪ | Dane punktu poboru |
+| Ostatnia faktura | Kwota brutto; pozostałe dane faktury są w atrybutach |
+| Data ostatniej faktury | Data wystawienia |
+| Zużycie na ostatniej fakturze | Zużycie w kWh |
+| Początek, koniec i liczba dni okresu faktury | Okres rozliczeniowy odczytany z PDF |
+| Część stała i część zmienna | Opłaty niezależne i zależne od zużycia |
+| Sprzedaż i dystrybucja | Podział kwoty na energię i jej dostarczenie |
+| Średnia cena zmienna energii | Część zmienna na 1 kWh |
+| Numer, status, typ, termin płatności, kwota netto, sposób rozliczenia VAT ⚪ | Szczegóły ostatniej faktury |
+| Ostatnia korekta: kwota, data, numer i numer korygowanej faktury ⚪ | Najnowsza faktura korygująca |
+
+## Przykład: przypomnienie o płatności
+
+Automatyzacja wysyła powiadomienie o 9:00, gdy do terminu płatności zostały najwyżej 3 dni. Podmień nazwy encji na swoje; znajdziesz je na stronie urządzenia płatnika.
+
+```yaml
+alias: Przypomnienie o rachunku za prąd
+triggers:
+  - trigger: time
+    at: "09:00:00"
+conditions:
+  - condition: template
+    value_template: >-
+      {% set termin = states('sensor.NASTEPNA_PLATNOSC_TERMIN') | as_datetime(none) %}
+      {{ termin is not none and 0 <= (termin.date() - now().date()).days <= 3 }}
+actions:
+  - action: persistent_notification.create
+    data:
+      title: Rachunek za prąd
+      message: >-
+        Do zapłaty {{ states('sensor.NASTEPNA_PLATNOSC') }} zł,
+        termin: {{ states('sensor.NASTEPNA_PLATNOSC_TERMIN') }}.
+```
+
+## Najczęstsze pytania
+
+<details>
+<summary>Dlaczego część sensorów faktury ma stan „nieznany”?</summary>
+
+Integracja pokazuje tylko dane, których jest pewna. Wartość jest nieznana, gdy:
+
+- faktury nie da się przypisać do dokładnie jednego punktu poboru,
+- PDF ma nierozpoznany układ albo suma pozycji nie zgadza się z kwotą faktury,
+- w PDF jest więcej niż jeden możliwy okres rozliczeniowy.
+
+Koszty, których nie udało się odczytać, są sprawdzane ponownie po dobie.
+
+</details>
+
+<details>
+<summary>Czy podział kosztów jest dokładny?</summary>
+
+Tak, jeśli VAT jest podany przy każdej pozycji faktury. Na starszych fakturach bywa podany tylko zbiorczo i wtedy części stała i zmienna są szacowane. Atrybut `vat_method` ma w takim przypadku wartość `estimated`, a dla dokładnych danych `direct`.
+
+</details>
+
+<details>
+<summary>Czy korekty zmieniają dane ostatniej faktury?</summary>
+
+Nie. Korekty mają osobne sensory i nie są doliczane do ostatniej faktury ani jej kosztów.
+
+</details>
+
+<details>
+<summary>Gdzie są przechowywane moje dane?</summary>
+
+W Twoim Home Assistant. Login i hasło są w konfiguracji integracji, a sesja i wyniki analizy faktur w katalogu `.storage`. Pliki PDF nie są zapisywane. Integracja łączy się bezpośrednio z portalem TAURON. Chroń kopie zapasowe Home Assistant, bo zawierają te dane.
+
+</details>
+
+<details>
+<summary>Jak zgłosić problem?</summary>
+
+[Utwórz zgłoszenie](https://github.com/mateuszwon94/ha_mytauron/issues) i dołącz wersję Home Assistant, wersję integracji oraz błąd z **Ustawienia** > **System** > **Logi**. Przed wysłaniem usuń login, numery faktur, numery PPE i adresy.
+
+</details>
+
+## Skrypty pomocnicze
+
+Tymczasowe skrypty do sprawdzania danych na komputerze, **niepotrzebne do działania integracji**. Wymagają Pythona 3.14. Pobierz repozytorium i w jego katalogu uruchom w PowerShell:
 
 ```powershell
+python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe .\scripts\show_invoice.py
 ```
 
-## First live smoke test
+| Skrypt | Co robi | Przydatne opcje |
+| --- | --- | --- |
+| `smoke_test.py` | Sprawdza logowanie, salda i pobieranie faktury PDF | |
+| `show_invoice.py` | Pokazuje szczegóły i koszty najnowszej faktury | `--number NUMER` wybiera inną fakturę |
+| `summarize_invoices.py` | Wyświetla tabelę z 5 ostatnich faktur | `--limit 0` pokazuje wszystkie |
+| `inspect_invoice_ppe.py` | Sprawdza dopasowanie faktur do punktów poboru, bez danych osobowych | `--limit 0` sprawdza wszystkie |
 
-This test contacts the real `moj.tauron.pl` portal. It is read-only: it checks payer discovery, balance breakdowns, recent invoice metadata, and downloads one invoice PDF. It prompts for the username and password without writing them to disk. A session cookie cache is saved under `.cache\tauron\` and is excluded from Git.
+Przy kilku płatnikach dodaj `--payer NUMER` do `show_invoice.py` lub `summarize_invoices.py`.
 
-```powershell
-.\.venv\Scripts\python.exe .\scripts\smoke_test.py
-```
+> [!WARNING]
+> Skrypty pytają o login i hasło, ale ich nie zapisują. Zapisują za to sesję w `.cache/tauron/session.json`. Daje ona dostęp do konta, więc usuń ten plik po zakończeniu. Nie udostępniaj wyników, bo mogą zawierać dane osobowe i finansowe.
 
-Review the printed balance and invoice values, then confirm the PDF test reports a valid `%PDF` file. If no invoice is available in the archive, the script reports that and skips only the PDF check.
+<details>
+<summary>Dla programistów</summary>
 
-## Investigate invoices and usage points
-
-Install the requirements as described above, then run:
-
-```powershell
-.\.venv\Scripts\python.exe .\scripts\inspect_invoice_ppe.py --limit 5
-```
-
-This read-only investigation lists usage points and checks up to five recent archive entries per payer. It downloads PDFs into memory only, extracts their text, and reports anonymous payer, invoice and point indices, whether a PPE label appears, which known point identifiers match, and the number of date ranges found. It does not print identifiers, document text, amounts, dates or credentials. The existing session cookie cache is reused. Set `--limit 0` to inspect all invoices across archive pages, or use another positive limit for a larger sample.
-
-Matches are evidence of an identifier appearing in a PDF, not proof of an exclusive invoice-to-point relationship or that a date range is the billing period. No match can mean a missing identifier, absent/extraction-resistant text, or an unsupported document layout. Multiple matching points indicate an ambiguous assignment. Test different document types and a multi-point account before relying on the result.
-
-Run the offline matching checks with:
+Testy działają bez połączenia z portalem:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests
 ```
 
-## Verify one invoice
-
-Print the newest invoice's archive data, matching usage points and distinct PDF date ranges:
+Integracja zawiera własną kopię pypdf 6.21.4 w `custom_components/tauron/_vendor`, aby nie kolidować z integracjami, które wymagają innej wersji. Aby ją zaktualizować:
 
 ```powershell
-.\.venv\Scripts\python.exe .\scripts\show_invoice.py
+python -m pip download --no-deps pypdf==WERSJA
+python scripts/vendor_pypdf.py PLIK_WHEEL
 ```
 
-To inspect another document, add `--number "FULL/INVOICE/NUMBER"` (or its numeric archive ID). If the login has several payers, add `--payer NUMBER`; otherwise the script lists the available payer numbers. Add `--show-pdf-text` only when the complete PDF text is needed. The output contains personal and financial data; do not share it publicly. PDF contents remain in memory. Dates are candidates, not a confirmed billing period, and multiple PPE matches are ambiguous. Technical document URLs and checksums are not printed.
+</details>
 
-## Summarize invoices
+## Podziękowania i licencja
 
-```powershell
-.\.venv\Scripts\python.exe .\scripts\summarize_invoices.py
-.\.venv\Scripts\python.exe .\scripts\summarize_invoices.py --limit 0
-```
-
-The first command summarizes the five newest invoices; `--limit 0` processes all archive pages and downloads every available invoice PDF. For multiple payers, select one with `--payer NUMBER`. Output contains sensitive invoice numbers and amounts. Inclusive days are calculated only if the PDF contains exactly one distinct date range; it is a candidate period, not a confirmed billing period. Missing PDFs, unreadable text and multiple date ranges are reported in the table rather than guessed. On download or PDF-reading errors the entire download and extraction is retried up to three times. The PDFs are held in memory only.
-
-Both invoice scripts report fixed and variable gross costs, and the variable cost per kWh, rounded to four decimal places, using the archive's invoice consumption. The single-invoice script also reports gross sales and distribution costs. Costs are available only for recognized line items whose subtotals reconcile with the archived invoice amount. For older invoices with VAT reported only by section, VAT is allocated proportionally to the fixed and variable net amounts; those estimates are marked with `*` in the table. This estimate can differ from the actual allocation, particularly when multiple VAT rates apply. An unknown layout, an unrecognized charge, ambiguous matching tables, mismatched totals, or missing/zero consumption is reported as unavailable instead of guessed.
+Integracja korzysta z bibliotek [tauron-api](https://github.com/grelade/tauron-api) i [pypdf](https://github.com/py-pdf/pypdf). Kod jest dostępny na [licencji MIT](LICENSE), a dołączona kopia pypdf na [licencji BSD](custom_components/tauron/_vendor/pypdf/LICENSE). TAURON i jego logo są znakami towarowymi ich właściciela.
