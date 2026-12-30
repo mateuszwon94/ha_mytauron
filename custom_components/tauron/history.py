@@ -1,5 +1,6 @@
 """Build and import the long-term statistics of invoice sensors."""
 
+import asyncio
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
@@ -9,6 +10,7 @@ from .const import DOMAIN
 from .sensor_data import correction_values, invoice_values
 
 AVERAGED_KEYS = frozenset({"invoice_period_days", "invoice_average_price"})
+HOUR = timedelta(hours=1)
 INVOICE_KEYS = ("invoice", "invoice_amount_net", "invoice_consumption", "invoice_period_days", "invoice_fixed",
                 "invoice_variable", "invoice_sales", "invoice_distribution", "invoice_average_price")
 CORRECTION_KEYS = ("correction",)
@@ -30,6 +32,13 @@ def document_values(documents: Iterable[tuple[date, object]], day_start: Callabl
             for day, value in sorted(by_day.items())]
 
 
+def unknown_periods(values: list[DocumentValue], now: datetime) -> list[tuple[datetime, datetime]]:
+    """Return the periods of documents without a value, where stored statistics are no longer valid."""
+    ends = [item.start for item in values[1:]] + [now]
+    return [(item.start, min(end, now)) for item, end in zip(values, ends)
+            if item.value is None and item.start < now]
+
+
 def sum_at_newest(newest: DocumentValue, last: dict | None) -> float:
     """Return the sum the recorder has, or will have, for the newest document.
 
@@ -44,19 +53,27 @@ def sum_at_newest(newest: DocumentValue, last: dict | None) -> float:
 
 def statistic_rows(values: list[DocumentValue], now: datetime, day_start: Callable, averaged: bool,
                    existing: Iterable[float] = (), last: dict | None = None) -> list[dict]:
-    """Return a row for every day, and for every hour already stored, covered by the documents.
+    """Return the statistics of the hours covered by the documents.
 
-    Overwriting the stored hours corrects values recorded before a parser fix.
+    Averages need every hour, as the recorder stores, because longer periods weigh all rows equally.
+    Sums need only a row for every day and for every hour already stored, whose value may be corrected.
+    An hour in which a new document starts belongs to that document, like the recorder's last state.
     """
     known = [item for item in values if item.value is not None]
     if not known:
         return []
     current_hour = now.astimezone(timezone.utc).replace(minute=0, second=0, microsecond=0)
     hours = {datetime.fromtimestamp(timestamp, timezone.utc) for timestamp in existing}
-    day = values[0].start.date()
-    while (start := day_start(day)) < current_hour:
-        hours.add(start.astimezone(timezone.utc))
-        day += timedelta(days=1)
+    if averaged:
+        hour = values[0].start.astimezone(timezone.utc).replace(minute=0)
+        while hour < current_hour:
+            hours.add(hour)
+            hour += HOUR
+    else:
+        day = values[0].start.date()
+        while (start := day_start(day)) < current_hour:
+            hours.add(start.astimezone(timezone.utc).replace(minute=0))
+            day += timedelta(days=1)
 
     total = sum_at_newest(known[-1], last) - sum(item.value for item in known)
     rows = []
@@ -64,7 +81,7 @@ def statistic_rows(values: list[DocumentValue], now: datetime, day_start: Callab
     for hour in sorted(hours):
         if hour >= current_hour:
             break
-        while index + 1 < len(values) and values[index + 1].start <= hour:
+        while index + 1 < len(values) and values[index + 1].start < hour + HOUR:
             index += 1
             total += values[index].value or 0.0
         if index < 0 or values[index].value is None:
@@ -75,6 +92,15 @@ def statistic_rows(values: list[DocumentValue], now: datetime, day_start: Callab
         else:
             rows.append({"start": hour, "state": value, "sum": total, "last_reset": values[index].start})
     return rows
+
+
+async def async_clear_periods(hass, recorder, entity_id: str, periods: list[tuple[datetime, datetime]]) -> None:
+    """Delete the statistics of the periods and wait until the recorder has done it."""
+    for start, end in periods:
+        done = asyncio.Event()
+        recorder.async_clear_statistics([entity_id], start_time=start, end_time=end,
+                                        on_done=partial(hass.loop.call_soon_threadsafe, done.set))
+        await done.wait()
 
 
 async def async_import_statistics_history(hass, entry, history) -> int:
@@ -109,11 +135,15 @@ async def async_import_statistics_history(hass, entry, history) -> int:
                 continue
             source = corrections if key in CORRECTION_KEYS else dated
             values = document_values(((day, item.get(key)) for day, item in source), dt_util.start_of_local_day)
-            if not any(item.value is not None for item in values):
+            if not values:
                 continue
 
             unit, converter = units.get(key, ("PLN", None))
             stored = await recorder.async_add_executor_job(partial(get_metadata, hass, statistic_ids={entity_id}))
+            if entity_id in stored:
+                await async_clear_periods(hass, recorder, entity_id, unknown_periods(values, dt_util.utcnow()))
+            if not any(item.value is not None for item in values):
+                continue
             stored_unit = stored[entity_id][1]["unit_of_measurement"] if entity_id in stored else unit
             if converter is not None and stored_unit != unit:
                 values = [DocumentValue(item.start, None if item.value is None

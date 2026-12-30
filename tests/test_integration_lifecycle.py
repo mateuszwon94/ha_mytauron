@@ -5,6 +5,7 @@ import importlib
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -314,6 +315,44 @@ class CoordinatorTests(unittest.TestCase):
             asyncio.run(coordinator.async_close())
             client.close.assert_called_once()
             client.session.close.assert_not_called()
+
+    def test_close_waits_for_running_job_of_cancelled_import(self):
+        module = load_coordinator()
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            started, release = threading.Event(), threading.Event()
+            events = []
+
+            def fetch_history(_force):
+                started.set()
+                release.wait(5)
+                events.append("job finished")
+
+            hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: "session", components={"recorder"}),
+                                   async_add_executor_job=lambda function, *args: loop.run_in_executor(
+                                       None, function, *args))
+            entry = SimpleNamespace(entry_id="entry", data={"username": "user", "password": "secret"}, options={})
+            coordinator = module.TauronCoordinator(hass, entry)
+            client = SimpleNamespace(close=lambda: events.append("closed"), session_file=None,
+                                     username="user", password="secret")
+            coordinator.collector = SimpleNamespace(client=client, fetch_history=fetch_history, stopped=False)
+            task = asyncio.create_task(coordinator.async_import_history())
+            await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            closing = asyncio.create_task(coordinator.async_close())
+            await asyncio.sleep(0.05)
+            self.assertTrue(coordinator.collector.stopped)
+            self.assertEqual(events, [])
+            release.set()
+            await closing
+            self.assertEqual(events, ["job finished", "closed"])
+            with self.assertRaises(module.HomeAssistantError):
+                await coordinator.async_import_history()
+
+        asyncio.run(scenario())
 
     def test_update_success_and_error_mapping(self):
         module = load_coordinator()

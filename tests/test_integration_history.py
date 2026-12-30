@@ -1,10 +1,10 @@
 """Offline tests of the statistics built from archived invoices."""
 
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 import unittest
 
-from custom_components.tauron.history import document_values, statistic_rows
+from custom_components.tauron.history import document_values, statistic_rows, unknown_periods
 
 
 def day_start(day):
@@ -26,8 +26,34 @@ class HistoryTests(unittest.TestCase):
         self.assertEqual([(start.day, row["state"]) for start, row in rows.items()],
                          [(1, 100), (2, 100), (5, 40), (6, 40), (7, 40), (8, 40)])
         self.assertEqual(rows[day_start(date(2026, 1, 6))]["last_reset"], day_start(date(2026, 1, 5)))
-        self.assertEqual(self.rows(averaged=True)[day_start(date(2026, 1, 2))],
-                         {"start": day_start(date(2026, 1, 2)), "mean": 100, "min": 100, "max": 100})
+
+    def test_averages_have_every_hour(self):
+        rows = self.rows(averaged=True)
+        self.assertEqual(len(rows), 2 * 24 + 3 * 24 + 10)
+        hour = datetime(2026, 1, 2, 7, tzinfo=timezone.utc)
+        self.assertEqual(rows[hour], {"start": hour, "mean": 100, "min": 100, "max": 100})
+
+    def test_rows_start_on_full_hours_in_fractional_timezones(self):
+        zone = timezone(timedelta(hours=5, minutes=30))
+
+        def local_start(day):
+            return datetime(day.year, day.month, day.day, tzinfo=zone)
+
+        values = document_values([(date(2026, 1, 1), 100), (date(2026, 1, 3), 40)], local_start)
+        boundary = datetime(2026, 1, 2, 18, tzinfo=timezone.utc)
+        for averaged in (False, True):
+            with self.subTest(averaged=averaged):
+                rows = {row["start"]: row for row in statistic_rows(values, self.now, local_start, averaged)}
+                self.assertTrue(all(start.minute == 0 for start in rows))
+                self.assertEqual(rows[boundary]["mean" if averaged else "state"], 40)
+        self.assertEqual({row["last_reset"] for row in statistic_rows(values, self.now, local_start, False)},
+                         {item.start for item in values})
+
+    def test_unknown_periods_end_at_the_next_document_or_now(self):
+        self.assertEqual(unknown_periods(self.values, self.now),
+                         [(day_start(date(2026, 1, 3)), day_start(date(2026, 1, 5)))])
+        values = document_values([(date(2026, 1, 5), None), (date(2026, 1, 9), None)], day_start)
+        self.assertEqual(unknown_periods(values, self.now), [(day_start(date(2026, 1, 5)), self.now)])
 
     def test_sums_join_the_recorded_ones(self):
         newest = day_start(date(2026, 1, 5))

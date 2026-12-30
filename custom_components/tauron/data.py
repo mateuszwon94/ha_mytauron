@@ -219,11 +219,11 @@ class TauronDataClient:
 
     def _analyze_archived(self, analyze, payer_number: str, document, point_numbers: list[str], force: bool):
         """Analyze an archived document, retrying because one failure would leave a gap in the history."""
-        if self.stopped:
-            raise TauronError("The invoice history import was stopped")
         if not document.url:
             return None
         for _attempt in range(HISTORY_ATTEMPTS):
+            if self.stopped:
+                raise TauronError("The invoice history import was stopped")
             try:
                 analysis = analyze(payer_number, document, point_numbers, force)
             except AuthenticationError:

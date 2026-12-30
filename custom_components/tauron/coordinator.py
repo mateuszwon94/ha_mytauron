@@ -31,6 +31,8 @@ class TauronCoordinator(DataUpdateCoordinator):
         self.store = Store(hass, 1, f"{DOMAIN}_invoices_{entry.entry_id}", private=True)
         self.collector = None
         self._client_lock = asyncio.Lock()
+        self._client_job = None
+        self._closed = False
 
     async def _async_setup(self):
         cache = await self.store.async_load() or {}
@@ -41,10 +43,23 @@ class TauronCoordinator(DataUpdateCoordinator):
         )
         self.collector = TauronDataClient(client, cache)
 
+    async def _async_wait_for_client(self):
+        """Wait for a job that kept running in its thread after its caller was cancelled."""
+        if self._client_job is not None and not self._client_job.done():
+            await asyncio.wait({self._client_job})
+
+    async def _async_run_client(self, function, *args):
+        """Run one SDK operation at a time, because all of them share a session."""
+        async with self._client_lock:
+            await self._async_wait_for_client()
+            if self._closed:
+                raise TauronError("The Tauron session is closed")
+            self._client_job = asyncio.ensure_future(self.hass.async_add_executor_job(function, *args))
+            return await asyncio.shield(self._client_job)
+
     async def _async_update_data(self):
         try:
-            async with self._client_lock:
-                data = await self.hass.async_add_executor_job(self.collector.fetch)
+            data = await self._async_run_client(self.collector.fetch)
         except AuthenticationError as error:
             raise ConfigEntryAuthFailed("Tauron authentication failed") from error
         except (TauronError, RequestException, OSError, ValueError) as error:
@@ -57,8 +72,7 @@ class TauronCoordinator(DataUpdateCoordinator):
         if "recorder" not in self.hass.config.components:
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="recorder_unavailable")
         try:
-            async with self._client_lock:
-                history = await self.hass.async_add_executor_job(self.collector.fetch_history, force)
+            history = await self._async_run_client(self.collector.fetch_history, force)
         except AuthenticationError as error:
             self.entry.async_start_reauth(self.hass)
             raise HomeAssistantError(translation_domain=DOMAIN, translation_key="history_auth_failed") from error
@@ -82,8 +96,11 @@ class TauronCoordinator(DataUpdateCoordinator):
             _LOGGER.info("Imported the invoice history: %s", result)
 
     async def async_close(self):
+        self._closed = True
         if self.collector is not None:
             self.collector.stopped = True
+            async with self._client_lock:
+                await self._async_wait_for_client()
             client = self.collector.client
             credentials_changed = (client.username != self.entry.data[CONF_USERNAME]
                                    or client.password != self.entry.data[CONF_PASSWORD])
