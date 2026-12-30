@@ -1,11 +1,12 @@
 {
   "domain": "tauron",
   "name": "Mój Tauron",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "config_flow": true,
   "documentation": "https://github.com/grelade/tauron-api",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
+  "issue_tracker": "https://github.com/mateuszwon94/ha_mytauron/issues",
   "requirements": ["tauron-api==0.1.0"],
   "codeowners": []
 }
