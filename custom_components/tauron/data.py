@@ -6,12 +6,12 @@ from decimal import Decimal
 from io import BytesIO
 import logging
 
-from pypdf import PdfReader
-from pypdf.errors import PyPdfError
 from requests import RequestException
 from tauron_api import AuthenticationError, ParseError, PayerNotFoundError, TauronError, parsers
 from tauron_api.client import EP_INVOICE_LIST, PAGE_INVOICES
 
+from ._vendor.pypdf import PdfReader
+from ._vendor.pypdf.errors import PyPdfError
 from .invoice_costs import CostBreakdown, extract_costs, extract_pdf_text
 from .invoice_helpers import billing_period, match_corrected_invoice, match_usage_points
 

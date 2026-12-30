@@ -1,6 +1,8 @@
 """Offline tests of the Tauron data collector."""
 
 from decimal import Decimal
+import subprocess
+import sys
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -28,6 +30,14 @@ class TauronDataTests(unittest.TestCase):
         self.documents = [self.document]
         self.client.iter_documents.side_effect = lambda *args, **kwargs: iter(self.documents)
         self.client.download_document.return_value.content = b"%PDF fake"
+
+    def test_shared_pypdf_package_is_not_used(self):
+        code = ("import sys; sys.modules['pypdf'] = None; import custom_components.tauron.data as data; "
+                "from io import BytesIO; from custom_components.tauron._vendor.pypdf import PdfWriter; "
+                "writer = PdfWriter(); writer.add_blank_page(10, 10); output = BytesIO(); writer.write(output); "
+                "assert len(data.PdfReader(output).pages) == 1")
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_ppe_attribution_and_cached_pdf(self):
         page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345 01.01.2026 - 31.01.2026")

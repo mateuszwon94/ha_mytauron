@@ -6,6 +6,6 @@
   "documentation": "https://github.com/grelade/tauron-api",
   "integration_type": "hub",
   "iot_class": "cloud_polling",
-  "requirements": ["tauron-api==0.1.0", "pypdf==6.21.4"],
+  "requirements": ["tauron-api==0.1.0"],
   "codeowners": []
 }
