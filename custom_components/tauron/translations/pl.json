@@ -50,6 +50,10 @@
     "invoice_sales": {"name": "Faktura – sprzedaż"},
     "invoice_distribution": {"name": "Faktura – dystrybucja"},
     "invoice_average_price": {"name": "Średnia cena zmienna energii"},
-    "invoice_vat_method": {"name": "Sposób rozliczenia VAT"}
+    "invoice_vat_method": {"name": "Sposób rozliczenia VAT"},
+    "correction": {"name": "Ostatnia korekta"},
+    "correction_issue_date": {"name": "Data ostatniej korekty"},
+    "correction_number": {"name": "Numer ostatniej korekty"},
+    "correction_original_number": {"name": "Numer korygowanej faktury"}
   }, "button": {"force_refresh": {"name": "Wymuś odświeżenie"}}}
 }

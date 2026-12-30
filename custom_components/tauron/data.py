@@ -1,6 +1,6 @@
 """Synchronous Tauron data collection and invoice analysis."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from io import BytesIO
@@ -13,7 +13,7 @@ from tauron_api import AuthenticationError, ParseError, PayerNotFoundError, Taur
 from tauron_api.client import EP_INVOICE_LIST, PAGE_INVOICES
 
 from .invoice_costs import CostBreakdown, extract_costs, extract_pdf_text
-from .invoice_helpers import billing_period, match_usage_points
+from .invoice_helpers import billing_period, match_corrected_invoice, match_usage_points
 
 _LOGGER = logging.getLogger(__name__)
 ARCHIVE_PAGE_SIZE = 20
@@ -61,6 +61,14 @@ class InvoiceData:
 
 
 @dataclass(frozen=True)
+class CorrectionData:
+    """A correction invoice and the number of the invoice it corrects."""
+
+    document: object
+    original_number: str | None
+
+
+@dataclass(frozen=True)
 class PayerData:
     """Account data for one payer."""
 
@@ -72,6 +80,7 @@ class PayerData:
     invoice: InvoiceData | None
     point_invoices: dict[str, InvoiceData]
     unread_message_count: int | None = None
+    point_corrections: dict[str, CorrectionData] = field(default_factory=dict)
 
 
 class TauronDataClient:
@@ -80,6 +89,14 @@ class TauronDataClient:
     def __init__(self, client, cache: dict | None = None):
         self.client = client
         self.cache = cache if cache is not None else {}
+
+    def _download_text(self, document) -> str | None:
+        """Return the text of a document PDF, or None when it has none."""
+        downloaded = self.client.download_document(document)
+        if not downloaded.content.startswith(b"%PDF"):
+            return None
+        text = extract_pdf_text(PdfReader(BytesIO(downloaded.content)))
+        return text if text.strip() else None
 
     def _analyze(self, payer_number: str, document, point_numbers: list[str]) -> InvoiceAnalysis | None:
         if not document.url:
@@ -107,11 +124,8 @@ class TauronDataClient:
             except (AttributeError, KeyError, TypeError, ValueError):
                 self.cache.pop(key, None)
         try:
-            downloaded = self.client.download_document(document)
-            if not downloaded.content.startswith(b"%PDF"):
-                return None
-            text = extract_pdf_text(PdfReader(BytesIO(downloaded.content)))
-            if not text.strip():
+            text = self._download_text(document)
+            if text is None:
                 return None
             matches = match_usage_points(text, point_numbers)
             period = billing_period(text)
@@ -134,6 +148,51 @@ class TauronDataClient:
             "costs_checked_at": datetime.now(timezone.utc).isoformat() if costs is None else None,
         }
         return analysis
+
+    def _analyze_correction(self, payer_number: str, document, point_numbers: list[str]) -> dict | None:
+        """Return the cached usage points and original invoice number of a correction."""
+        key = f"correction:{PARSER_VERSION}:{payer_number}:{document.id}:{document.sod_id}:{document.amount_gross}"
+        cached = self.cache.get(key)
+        if (isinstance(cached, dict) and cached.get("point_numbers") == sorted(point_numbers)
+                and isinstance(cached.get("matches"), list) and "original_number" in cached):
+            return cached
+        if not document.url:
+            return None
+        text = self._download_text(document)
+        if text is None:
+            return None
+        invoice_numbers = [invoice.number for invoice in self.client.iter_documents(payer_number, kind="invoice")]
+        self.cache[key] = {
+            "point_numbers": sorted(point_numbers),
+            "matches": sorted(match_usage_points(text, point_numbers)),
+            "original_number": match_corrected_invoice(text, document.number, invoice_numbers),
+        }
+        return self.cache[key]
+
+    def _latest_corrections(self, payer_number: str, points: dict) -> dict[str, CorrectionData]:
+        """Find the newest correction invoice of every point without failing the whole update."""
+        result = {}
+        unresolved = set(points)
+        if not unresolved:
+            return result
+        try:
+            for document in self.client.iter_documents(payer_number, kind="correction", page_size=ARCHIVE_PAGE_SIZE):
+                if document.doc_type.upper() != "FK":
+                    continue
+                analysis = self._analyze_correction(payer_number, document, list(points))
+                if analysis is None or not analysis["matches"]:
+                    break
+                matches = set(analysis["matches"])
+                if len(matches) == 1 and matches <= unresolved:
+                    result[next(iter(matches))] = CorrectionData(document, analysis["original_number"])
+                unresolved -= matches
+                if not unresolved:
+                    break
+        except AuthenticationError:
+            raise
+        except (TauronError, RequestException, PyPdfError, OSError, ValueError):
+            _LOGGER.warning("Unable to retrieve correction invoices; will retry on the next update")
+        return result
 
     def fetch(self) -> dict[str, PayerData]:
         """Read payer balances, open documents, points and recent invoices."""
@@ -201,5 +260,6 @@ class TauronDataClient:
                 if not unresolved:
                     break
             result[payer.number] = PayerData(payer, balance, open_invoices, open_invoice_count,
-                                             points, invoice, point_invoices, unread_message_count)
+                                             points, invoice, point_invoices, unread_message_count,
+                                             self._latest_corrections(payer.number, points))
         return result

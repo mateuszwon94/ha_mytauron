@@ -124,6 +124,44 @@ class TauronDataTests(unittest.TestCase):
             response["ResultHtml"] = response["ResultHtml"].replace("Brak faktur", "Błąd serwera")
             self.assertFalse(explicitly_empty_invoices(client, payer))
 
+    def correction(self, number, **kwargs):
+        return SimpleNamespace(**{"id": number, "number": number, "sod_id": "c", "amount_gross": Decimal("-5"),
+                                  "doc_type": "FK", "is_correction": True, "url": "/pdf", **kwargs})
+
+    def test_latest_correction_is_assigned_and_cached(self):
+        original = "E/AB/123456/0003/26"
+        self.document.number = original
+        self.document.url = None
+        corrections = [self.correction("NB/1", doc_type="NB"), self.correction(f"{original}/1"),
+                       self.correction("OLDER")]
+        self.client.iter_documents.side_effect = (
+            lambda *args, **kwargs: iter(corrections if kwargs["kind"] == "correction" else [self.document]))
+        self.client.get_usage_points.return_value = self.points[:1]
+        page = SimpleNamespace(extract_text=lambda: f"{original}/1 do faktury {original} PPE 590123456789012345")
+        collector = TauronDataClient(self.client)
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            collector.fetch()
+            result = collector.fetch()["123"]
+        correction = result.point_corrections[self.points[0].number]
+        self.assertIs(correction.document, corrections[1])
+        self.assertEqual(correction.original_number, original)
+        self.assertEqual(result.point_invoices, {})
+        self.client.download_document.assert_called_once()
+
+    def test_correction_failure_keeps_other_data_but_auth_errors_propagate(self):
+        error = TauronError("unavailable")
+
+        def documents(*args, **kwargs):
+            if kwargs["kind"] == "correction":
+                raise error
+            return iter([])
+
+        self.client.iter_documents.side_effect = documents
+        self.assertEqual(TauronDataClient(self.client).fetch()["123"].point_corrections, {})
+        error = AuthenticationError("expired")
+        with self.assertRaises(AuthenticationError):
+            TauronDataClient(self.client).fetch()
+
     def test_no_payers_is_an_update_failure(self):
         self.client.get_payers.return_value = []
         with self.assertRaises(TauronError):
@@ -181,4 +219,4 @@ class TauronDataTests(unittest.TestCase):
             result = TauronDataClient(self.client).fetch()["123"]
         self.assertEqual(set(result.point_invoices), {point.number for point in self.points})
         self.assertEqual(result.point_invoices[self.points[1].number].document.id, "20")
-        self.client.iter_documents.assert_called_once_with("123", kind="invoice", page_size=20)
+        self.client.iter_documents.assert_any_call("123", kind="invoice", page_size=20)

@@ -50,6 +50,10 @@
     "invoice_sales": {"name": "Invoice energy sales"},
     "invoice_distribution": {"name": "Invoice distribution"},
     "invoice_average_price": {"name": "Average variable energy price"},
-    "invoice_vat_method": {"name": "VAT allocation method"}
+    "invoice_vat_method": {"name": "VAT allocation method"},
+    "correction": {"name": "Latest correction"},
+    "correction_issue_date": {"name": "Latest correction date"},
+    "correction_number": {"name": "Latest correction number"},
+    "correction_original_number": {"name": "Corrected invoice number"}
   }, "button": {"force_refresh": {"name": "Force refresh"}}}
 }

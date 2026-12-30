@@ -23,6 +23,24 @@ def match_usage_points(text: str, numbers: list[str]) -> set[str]:
     return matches
 
 
+def match_corrected_invoice(text: str, correction_number: str, invoice_numbers: list[str]) -> str | None:
+    """Return the only archived invoice referenced by a correction.
+
+    A correction number can extend the original number (".../26" and ".../26/1"),
+    so only complete numbers count as references.
+    """
+    def is_referenced(number):
+        characters = re.sub(r"\s", "", number)
+        if len(characters) < 8:
+            return False
+        pattern = r"(?<![\w/])" + r"\s*".join(map(re.escape, characters)) + r"(?!\w|\s*/)"
+        return re.search(pattern, text, re.IGNORECASE) is not None
+
+    matches = {number for number in invoice_numbers
+               if number and number != correction_number and is_referenced(number)}
+    return next(iter(matches)) if len(matches) == 1 else None
+
+
 def billing_period(text: str) -> tuple[date, date] | None:
     ranges = set()
     for match in DATE_RANGE.finditer(text):

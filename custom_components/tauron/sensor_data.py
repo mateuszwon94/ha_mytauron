@@ -35,6 +35,18 @@ def invoice_values(invoice) -> dict:
     }
 
 
+def correction_values(correction) -> dict:
+    """Return metadata of a correction invoice."""
+    if correction is None:
+        return {}
+    return {
+        "correction": correction.document.amount_gross,
+        "correction_issue_date": correction.document.issue_date,
+        "correction_number": correction.document.number,
+        "correction_original_number": correction.original_number,
+    }
+
+
 def payer_values(data) -> dict:
     """Return payer-level balances and payment values."""
     result = {
@@ -66,4 +78,5 @@ def point_values(data, point_number: str) -> dict:
         "point_meter": point.meter_number,
     }
     result.update(invoice_values(data.point_invoices.get(point_number)))
+    result.update(correction_values(data.point_corrections.get(point_number)))
     return result

@@ -11,7 +11,7 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
 
-from custom_components.tauron.data import InvoiceAnalysis, InvoiceData, PayerData
+from custom_components.tauron.data import CorrectionData, InvoiceAnalysis, InvoiceData, PayerData
 from custom_components.tauron.invoice_costs import CostBreakdown
 
 
@@ -134,7 +134,8 @@ class SensorPlatformTests(unittest.TestCase):
 
     def test_all_sensor_keys_have_runtime_translations(self):
         platform = load_sensor_module()
-        keys = {spec.key for spec in (*platform.PAYER_SENSORS, *platform.POINT_SENSORS, *platform.INVOICE_SENSORS)}
+        keys = {spec.key for spec in (*platform.PAYER_SENSORS, *platform.POINT_SENSORS, *platform.INVOICE_SENSORS,
+                                      *platform.CORRECTION_SENSORS)}
         translations = Path(__file__).parents[1] / "custom_components" / "tauron" / "translations"
         for language in ("en", "pl"):
             with self.subTest(language=language):
@@ -156,7 +157,9 @@ class SensorPlatformTests(unittest.TestCase):
         analysis = InvoiceAnalysis(frozenset({point.number}), date(2026, 1, 1), date(2026, 1, 31),
                                    CostBreakdown(Decimal("20"), Decimal("100"), Decimal("60"), Decimal("60")))
         invoice = InvoiceData(document, analysis)
-        data = PayerData(payer, balance, [], 0, {point.number: point}, invoice, {point.number: invoice}, 2)
+        correction = SimpleNamespace(amount_gross=Decimal("-7.50"), number="FV/1/1", issue_date=date(2026, 1, 5))
+        data = PayerData(payer, balance, [], 0, {point.number: point}, invoice, {point.number: invoice}, 2,
+                         {point.number: CorrectionData(correction, "FV/1")})
         coordinator = SimpleNamespace(data={payer.number: data}, last_update_success=True, async_add_listener=Mock())
         registry = SimpleNamespace(async_get_or_create=Mock(return_value=SimpleNamespace(id="parent-id")),
                                    async_get_or_create_from_info=Mock())
@@ -189,6 +192,12 @@ class SensorPlatformTests(unittest.TestCase):
         self.assertEqual(invoice_sensor.device_info["via_device_id"], "parent-id")
         disabled = next(entity for entity in added if entity.translation_key == "invoice_number")
         self.assertFalse(disabled.entity_registry_enabled_default)
+        corrections = [entity for entity in added if entity.translation_key.startswith("correction")]
+        self.assertEqual(len(corrections), 4)
+        self.assertFalse(any(entity.entity_registry_enabled_default for entity in corrections))
+        self.assertEqual(corrections[0].native_value, Decimal("-7.50"))
+        self.assertEqual(corrections[0].extra_state_attributes,
+                         {"issue_date": "2026-01-05", "number": "FV/1/1", "original_number": "FV/1"})
         count = len(added)
         callback = coordinator.async_add_listener.call_args.args[0]
         callback()
@@ -197,4 +206,5 @@ class SensorPlatformTests(unittest.TestCase):
                                     contracted_power="5 kW", meter_number="5678")
         data.points[new_point.number] = new_point
         callback()
-        self.assertEqual(len(added), count + len(platform.POINT_SENSORS) + len(platform.INVOICE_SENSORS))
+        self.assertEqual(len(added), count + len(platform.POINT_SENSORS) + len(platform.INVOICE_SENSORS)
+                         + len(platform.CORRECTION_SENSORS))

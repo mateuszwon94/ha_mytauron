@@ -52,6 +52,10 @@ INVOICE_SENSORS = (
     SensorSpec("invoice_distribution", "money"), SensorSpec("invoice_average_price", "price"),
     SensorSpec("invoice_vat_method", enabled=False),
 )
+CORRECTION_SENSORS = (
+    SensorSpec("correction", "money", False), SensorSpec("correction_issue_date", "date", False),
+    SensorSpec("correction_number", enabled=False), SensorSpec("correction_original_number", enabled=False),
+)
 
 
 def serializable(value):
@@ -104,7 +108,7 @@ async def async_setup_entry(hass, entry, async_add_entities):
                 registry.async_get_or_create_from_info(config_entry_id=entry.entry_id, device_info=device_info)
                 seen.add(point_key)
                 entities.extend(TauronSensor(coordinator, entry.entry_id, payer_number, point_number, spec, device_info)
-                                for spec in (*POINT_SENSORS, *INVOICE_SENSORS))
+                                for spec in (*POINT_SENSORS, *INVOICE_SENSORS, *CORRECTION_SENSORS))
         if entities:
             async_add_entities(entities)
 
@@ -167,9 +171,10 @@ class TauronSensor(CoordinatorEntity, SensorEntity):
     @property
     def extra_state_attributes(self):
         values = self._values()
-        if self._key == "invoice":
-            return {key.removeprefix("invoice_"): serializable(value)
-                    for key, value in values.items() if key.startswith("invoice_")}
+        if self._key in ("invoice", "correction"):
+            prefix = f"{self._key}_"
+            return {key.removeprefix(prefix): serializable(value)
+                    for key, value in values.items() if key.startswith(prefix)}
         if self._key in ("overdue", "current", "combined"):
             return {part: serializable(values.get(f"{self._key}_{part}")) for part in ("receivable", "interest")}
         if self._key == "next_payment":
