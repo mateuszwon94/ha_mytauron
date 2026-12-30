@@ -1,5 +1,6 @@
 """Offline tests of the Tauron data collector."""
 
+from datetime import date
 from decimal import Decimal
 import subprocess
 import sys
@@ -171,6 +172,36 @@ class TauronDataTests(unittest.TestCase):
         error = AuthenticationError("expired")
         with self.assertRaises(AuthenticationError):
             TauronDataClient(self.client).fetch()
+
+    def test_history_reads_whole_archive_and_retries_downloads(self):
+        def invoice(number, month, **kwargs):
+            return SimpleNamespace(**{**vars(self.document), "id": number, "number": number,
+                                      "issue_date": date(2026, month, 1), **kwargs})
+
+        newest, unreadable, oldest = invoice("3", 3), invoice("2", 2, url=None), invoice("1", 1)
+        correction = self.correction("FK/1", issue_date=date(2026, 2, 5))
+        self.client.iter_documents.side_effect = (
+            lambda *args, **kwargs: iter([correction] if kwargs["kind"] == "correction"
+                                         else [newest, unreadable, oldest]))
+        pdf = self.client.download_document.return_value
+        self.client.download_document.side_effect = [TauronError("temporary"), pdf, pdf, pdf]
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        collector = TauronDataClient(self.client)
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_costs", return_value=None):
+            result = collector.fetch_history()
+            history = result.points[("123", self.points[0].number)]
+            self.assertEqual([item.document for item in history.invoices], [oldest, newest])
+            self.assertEqual([item.document for item in history.corrections], [correction])
+            self.assertEqual((result.invoices, result.corrections, result.skipped, result.missing_costs), (2, 1, 1, 2))
+            self.client.download_document.reset_mock(side_effect=True)
+            collector.fetch_history()
+            self.client.download_document.assert_not_called()
+            collector.fetch_history(force=True)
+            self.assertEqual(self.client.download_document.call_count, 3)
+            collector.stopped = True
+            with self.assertRaises(TauronError):
+                collector.fetch_history()
 
     def test_no_payers_is_an_update_failure(self):
         self.client.get_payers.return_value = []

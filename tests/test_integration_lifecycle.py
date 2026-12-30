@@ -5,6 +5,7 @@ import importlib
 import sys
 from pathlib import Path
 from tempfile import TemporaryDirectory
+import threading
 from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import AsyncMock, Mock, patch
@@ -18,7 +19,12 @@ from custom_components import tauron
 def load_config_flow():
     probatio = ModuleType("probatio")
     probatio.Required = lambda value, **kwargs: value
-    probatio.Schema = lambda value: value
+
+    class Schema(dict):
+        def extend(self, values):
+            return Schema({**self, **values})
+
+    probatio.Schema = Schema
     entries = ModuleType("homeassistant.config_entries")
 
     class ConfigFlow:
@@ -102,14 +108,14 @@ class ConfigFlowTests(unittest.TestCase):
         for value in (1, 6, 24.0):
             with self.subTest(value=value):
                 result = asyncio.run(flow.async_step_init({"update_interval_hours": value}))
-                self.assertEqual(result["data"], {"update_interval_hours": int(value)})
+                self.assertEqual(result["data"], {"update_interval_hours": int(value), "import_history": False})
 
     def test_options_flow_preserves_other_options(self):
         module = load_config_flow()
         flow = module.TauronConfigFlow.async_get_options_flow(None)
         flow.config_entry.options = {"other": "preserved"}
-        result = asyncio.run(flow.async_step_init({"update_interval_hours": 12}))
-        self.assertEqual(result["data"], {"other": "preserved", "update_interval_hours": 12})
+        result = asyncio.run(flow.async_step_init({"update_interval_hours": 12, "import_history": True}))
+        self.assertEqual(result["data"], {"other": "preserved", "update_interval_hours": 12, "import_history": True})
 
     def test_validate_credentials_closes_client_and_rejects_empty_account(self):
         flow = load_config_flow()
@@ -139,7 +145,10 @@ class ConfigFlowTests(unittest.TestCase):
         with patch.object(module, "validate_credentials") as validate:
             result = asyncio.run(flow.async_step_user(data))
             self.assertEqual(result["type"], "create_entry")
-            self.assertEqual(result["data"]["username"], "USER@example.com")
+            self.assertEqual(result["data"], {"username": "USER@example.com", "password": "secret"})
+            self.assertEqual(result["options"], {"import_history": False})
+            result = asyncio.run(flow.async_step_user({**data, "import_history": True}))
+            self.assertEqual(result["options"], {"import_history": True})
             self.assertEqual(flow.unique_id, "user@example.com")
             validate.side_effect = AuthenticationError("bad")
             self.assertEqual(asyncio.run(flow.async_step_user(data))["errors"]["base"], "invalid_auth")
@@ -218,6 +227,12 @@ def load_coordinator():
     const.CONF_PASSWORD = "password"
     exceptions = ModuleType("homeassistant.exceptions")
     exceptions.ConfigEntryAuthFailed = type("ConfigEntryAuthFailed", (Exception,), {})
+
+    class HomeAssistantError(Exception):
+        def __init__(self, translation_domain=None, translation_key=None):
+            super().__init__(translation_key)
+
+    exceptions.HomeAssistantError = HomeAssistantError
     update = ModuleType("homeassistant.helpers.update_coordinator")
     update.UpdateFailed = type("UpdateFailed", (Exception,), {})
 
@@ -301,6 +316,44 @@ class CoordinatorTests(unittest.TestCase):
             client.close.assert_called_once()
             client.session.close.assert_not_called()
 
+    def test_close_waits_for_running_job_of_cancelled_import(self):
+        module = load_coordinator()
+
+        async def scenario():
+            loop = asyncio.get_running_loop()
+            started, release = threading.Event(), threading.Event()
+            events = []
+
+            def fetch_history(_force):
+                started.set()
+                release.wait(5)
+                events.append("job finished")
+
+            hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: "session", components={"recorder"}),
+                                   async_add_executor_job=lambda function, *args: loop.run_in_executor(
+                                       None, function, *args))
+            entry = SimpleNamespace(entry_id="entry", data={"username": "user", "password": "secret"}, options={})
+            coordinator = module.TauronCoordinator(hass, entry)
+            client = SimpleNamespace(close=lambda: events.append("closed"), session_file=None,
+                                     username="user", password="secret")
+            coordinator.collector = SimpleNamespace(client=client, fetch_history=fetch_history, stopped=False)
+            task = asyncio.create_task(coordinator.async_import_history())
+            await asyncio.to_thread(started.wait, 5)
+            task.cancel()
+            with self.assertRaises(asyncio.CancelledError):
+                await task
+            closing = asyncio.create_task(coordinator.async_close())
+            await asyncio.sleep(0.05)
+            self.assertTrue(coordinator.collector.stopped)
+            self.assertEqual(events, [])
+            release.set()
+            await closing
+            self.assertEqual(events, ["job finished", "closed"])
+            with self.assertRaises(module.HomeAssistantError):
+                await coordinator.async_import_history()
+
+        asyncio.run(scenario())
+
     def test_update_success_and_error_mapping(self):
         module = load_coordinator()
 
@@ -326,6 +379,33 @@ class CoordinatorTests(unittest.TestCase):
         with self.assertRaises(module.UpdateFailed):
             asyncio.run(getattr(coordinator, "_async_update_data")())
 
+    def test_history_is_imported_once_and_retried_after_failure(self):
+        module = load_coordinator()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        hass = SimpleNamespace(config=SimpleNamespace(components={"recorder"}), async_add_executor_job=executor)
+        entry = SimpleNamespace(entry_id="entry", data={}, options={}, async_start_reauth=Mock())
+        coordinator = module.TauronCoordinator(hass, entry)
+        history = SimpleNamespace(invoices=2, corrections=1, skipped=0, missing_costs=0)
+        fetch = Mock(side_effect=TauronError("offline"))
+        coordinator.collector = SimpleNamespace(cache={}, fetch_history=fetch)
+        with patch.object(module, "async_import_statistics_history", AsyncMock(return_value=9)) as write:
+            asyncio.run(coordinator.async_import_history_once())
+            write.assert_not_awaited()
+            fetch.side_effect = AuthenticationError("expired")
+            asyncio.run(coordinator.async_import_history_once())
+            entry.async_start_reauth.assert_called_once_with(hass)
+            fetch.side_effect = None
+            fetch.return_value = history
+            asyncio.run(coordinator.async_import_history_once())
+            asyncio.run(coordinator.async_import_history_once())
+            write.assert_awaited_once()
+            result = asyncio.run(coordinator.async_import_history(force=True))
+        fetch.assert_called_with(True)
+        self.assertEqual(result["sensors"], 9)
+
     def test_setup_unload_and_failed_platform_cleanup(self):
         const = ModuleType("homeassistant.const")
         const.Platform = SimpleNamespace(SENSOR="sensor", BUTTON="button")
@@ -335,7 +415,7 @@ class CoordinatorTests(unittest.TestCase):
         entries = SimpleNamespace(async_forward_entry_setups=AsyncMock(),
                                   async_unload_platforms=AsyncMock(return_value=True))
         hass = SimpleNamespace(config_entries=entries)
-        entry = SimpleNamespace()
+        entry = SimpleNamespace(options={})
         modules = {"homeassistant": ModuleType("homeassistant"), "homeassistant.const": const,
                    "custom_components.tauron.coordinator": coordinator_module}
         with patch.dict(sys.modules, modules):

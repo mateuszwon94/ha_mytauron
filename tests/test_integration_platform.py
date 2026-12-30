@@ -4,7 +4,7 @@ import asyncio
 import importlib
 import json
 import sys
-from datetime import date
+from datetime import date, datetime, timezone
 from decimal import Decimal
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
@@ -37,6 +37,7 @@ def load_sensor_module():
 
     sensor.SensorEntity = SensorEntity
     sensor.SensorDeviceClass = SimpleNamespace(MONETARY="monetary", DATE="date", ENERGY="energy", DURATION="duration")
+    sensor.SensorStateClass = SimpleNamespace(TOTAL="total", MEASUREMENT="measurement")
     const = ModuleType("homeassistant.const")
     const.UnitOfEnergy = SimpleNamespace(KILO_WATT_HOUR="kWh")
     const.UnitOfTime = SimpleNamespace(DAYS="d")
@@ -59,8 +60,11 @@ def load_sensor_module():
             return self.coordinator.last_update_success
 
     coordinator_module.CoordinatorEntity = CoordinatorEntity
+    util = ModuleType("homeassistant.util")
+    util.dt = SimpleNamespace(start_of_local_day=lambda day: datetime(day.year, day.month, day.day, tzinfo=timezone.utc))
     modules = {
         "homeassistant": ModuleType("homeassistant"),
+        "homeassistant.util": util,
         "homeassistant.components": ModuleType("homeassistant.components"),
         "homeassistant.components.sensor": sensor,
         "homeassistant.const": const,
@@ -185,6 +189,9 @@ class SensorPlatformTests(unittest.TestCase):
         self.assertEqual(invoice_sensor.native_value, Decimal("120"))
         self.assertEqual(invoice_sensor.extra_state_attributes["period_days"], 31)
         self.assertEqual(invoice_sensor.extra_state_attributes["number"], "FV/1")
+        self.assertEqual(invoice_sensor.last_reset, datetime(2026, 1, 1, tzinfo=timezone.utc))
+        price = next(entity for entity in added if entity.translation_key == "invoice_average_price")
+        self.assertIsNone(price.last_reset)
         consumption = next(entity for entity in added if entity.translation_key == "invoice_consumption")
         self.assertEqual(consumption.suggested_display_precision, 0)
         self.assertEqual(consumption.native_value, Decimal("100.25"))
@@ -195,6 +202,7 @@ class SensorPlatformTests(unittest.TestCase):
         corrections = [entity for entity in added if entity.translation_key.startswith("correction")]
         self.assertEqual(len(corrections), 4)
         self.assertFalse(any(entity.entity_registry_enabled_default for entity in corrections))
+        self.assertEqual(corrections[0].last_reset, datetime(2026, 1, 5, tzinfo=timezone.utc))
         self.assertEqual(corrections[0].native_value, Decimal("-7.50"))
         self.assertEqual(corrections[0].extra_state_attributes,
                          {"issue_date": "2026-01-05", "number": "FV/1/1", "original_number": "FV/1"})

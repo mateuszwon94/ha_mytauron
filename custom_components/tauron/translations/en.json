@@ -1,7 +1,7 @@
 {
   "config": {
     "step": {
-      "user": {"title": "Mój Tauron", "data": {"username": "Username", "password": "Password"}},
+      "user": {"title": "Mój Tauron", "data": {"username": "Username", "password": "Password", "import_history": "Import invoice history"}, "data_description": {"import_history": "Downloads all archived invoices and adds them to the sensor charts. Runs in the background and can take a few minutes."}},
       "reauth_confirm": {"title": "Reauthenticate", "data": {"password": "Password"}},
       "reconfigure": {"title": "Change login details", "data": {"username": "Username", "password": "Password"}}
     },
@@ -9,8 +9,21 @@
     "abort": {"already_configured": "This account is already configured.", "reauth_successful": "Credentials updated.", "reconfigure_successful": "Login details changed."}
   },
   "options": {
-    "step": {"init": {"title": "Options", "data": {"update_interval_hours": "Update interval (hours)"}}},
+    "step": {"init": {"title": "Options", "data": {"update_interval_hours": "Update interval (hours)", "import_history": "Import invoice history"}, "data_description": {"import_history": "Downloads all archived invoices and adds them to the sensor charts. The import runs once. To repeat it, use the “Import invoice history” action."}}},
     "error": {"invalid_interval": "Enter a whole number of hours of at least 1."}
+  },
+  "exceptions": {
+    "entry_not_loaded": {"message": "No loaded Mój Tauron integration was found for the selected account."},
+    "recorder_unavailable": {"message": "The history requires the Recorder integration, which is not running."},
+    "history_auth_failed": {"message": "Unable to log in to Tauron. Log in again and repeat the import."},
+    "history_failed": {"message": "Unable to download the invoice history from Tauron."}
+  },
+  "services": {
+    "import_history": {
+      "name": "Import invoice history",
+      "description": "Downloads and analyzes all archived invoices again, then completes and corrects the history of enabled sensors.",
+      "fields": {"config_entry_id": {"name": "Account", "description": "The Mój Tauron account whose history is imported."}}
+    }
   },
   "entity": {"sensor": {
     "balance": {"name": "Balance"},
