@@ -1,0 +1,55 @@
+{
+  "config": {
+    "step": {
+      "user": {"title": "Mój Tauron", "data": {"username": "Username", "password": "Password"}},
+      "reauth_confirm": {"title": "Reauthenticate", "data": {"password": "Password"}},
+      "reconfigure": {"title": "Change login details", "data": {"username": "Username", "password": "Password"}}
+    },
+    "error": {"invalid_auth": "Authentication failed. Check your credentials.", "cannot_connect": "Unable to retrieve Tauron data.", "already_configured": "This account is already configured.", "account_mismatch": "The new login does not have the same set of payers.", "cannot_verify_account": "Cannot verify the account identity. Restore the existing account connection first."},
+    "abort": {"already_configured": "This account is already configured.", "reauth_successful": "Credentials updated."}
+  },
+  "options": {
+    "step": {"init": {"title": "Options", "data": {"update_interval_hours": "Update interval (hours)"}}},
+    "error": {"invalid_interval": "Enter a whole number of hours of at least 1."}
+  },
+  "entity": {"sensor": {
+    "balance": {"name": "Balance"},
+    "overdue": {"name": "Overdue balance"},
+    "current": {"name": "Current balance"},
+    "combined": {"name": "Combined balance"},
+    "overdue_receivable": {"name": "Overdue receivable"},
+    "overdue_interest": {"name": "Overdue interest"},
+    "current_receivable": {"name": "Current receivable"},
+    "current_interest": {"name": "Current interest"},
+    "combined_receivable": {"name": "Combined receivable"},
+    "combined_interest": {"name": "Combined interest"},
+    "next_payment": {"name": "Next payment"},
+    "next_payment_due": {"name": "Next payment due date"},
+    "open_invoice_count": {"name": "Open invoice count"},
+    "open_amount": {"name": "Open documents amount"},
+    "unread_message_count": {"name": "Unread account messages"},
+    "point_number": {"name": "Usage point number"},
+    "point_address": {"name": "Usage point address"},
+    "point_medium": {"name": "Utility"},
+    "point_tariff": {"name": "Tariff"},
+    "point_power": {"name": "Contracted power"},
+    "point_meter": {"name": "Meter number"},
+    "invoice": {"name": "Latest invoice"},
+    "invoice_number": {"name": "Latest invoice number"},
+    "invoice_issue_date": {"name": "Latest invoice date"},
+    "invoice_due_date": {"name": "Latest invoice due date"},
+    "invoice_status": {"name": "Latest invoice status"},
+    "invoice_type": {"name": "Latest invoice type"},
+    "invoice_amount_net": {"name": "Latest invoice net amount"},
+    "invoice_consumption": {"name": "Latest invoice consumption"},
+    "invoice_period_start": {"name": "Invoice period start"},
+    "invoice_period_end": {"name": "Invoice period end"},
+    "invoice_period_days": {"name": "Invoice period days"},
+    "invoice_fixed": {"name": "Invoice fixed charges"},
+    "invoice_variable": {"name": "Invoice variable charges"},
+    "invoice_sales": {"name": "Invoice energy sales"},
+    "invoice_distribution": {"name": "Invoice distribution"},
+    "invoice_average_price": {"name": "Average variable energy price"},
+    "invoice_vat_method": {"name": "VAT allocation method"}
+  }, "button": {"force_refresh": {"name": "Force refresh"}}}
+}

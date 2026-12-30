@@ -1,0 +1,352 @@
+"""Isolated tests for Home Assistant config flow and coordinator errors."""
+
+import asyncio
+import importlib
+import sys
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import ModuleType, SimpleNamespace
+import unittest
+from unittest.mock import AsyncMock, Mock, patch
+
+from requests import ConnectionError as RequestsConnectionError
+from tauron_api import AuthenticationError, TauronError
+
+from custom_components import tauron
+
+
+def load_config_flow():
+    probatio = ModuleType("probatio")
+    probatio.Required = lambda value, **kwargs: value
+    probatio.Schema = lambda value: value
+    entries = ModuleType("homeassistant.config_entries")
+
+    class ConfigFlow:
+        def __init__(self):
+            self.unique_id = None
+            self.entry = SimpleNamespace()
+            self.suggested_values = {}
+
+        def __init_subclass__(cls, domain=None):
+            super().__init_subclass__()
+
+        async def async_set_unique_id(self, value):
+            self.unique_id = value
+
+        def _abort_if_unique_id_configured(self):
+            return None
+
+        def async_create_entry(self, **kwargs):
+            return {"type": "create_entry", **kwargs}
+
+        def async_show_form(self, **kwargs):
+            return {"type": "form", **kwargs}
+
+        def _get_reauth_entry(self):
+            return self.entry
+
+        def _get_reconfigure_entry(self):
+            return self.entry
+
+        def add_suggested_values_to_schema(self, schema, values):
+            self.suggested_values = values
+            return schema
+
+        def async_update_reload_and_abort(self, entry, **kwargs):
+            return {"type": "abort", "entry": entry, **kwargs}
+
+    entries.ConfigFlow = ConfigFlow
+
+    class OptionsFlowWithReload:
+        def __init__(self):
+            self.config_entry = SimpleNamespace(options={})
+
+        def async_create_entry(self, **kwargs):
+            return {"type": "create_entry", **kwargs}
+
+        def async_show_form(self, **kwargs):
+            return {"type": "form", **kwargs}
+
+    entries.OptionsFlowWithReload = OptionsFlowWithReload
+    const = ModuleType("homeassistant.const")
+    const.CONF_USERNAME = "username"
+    const.CONF_PASSWORD = "password"
+    selector = ModuleType("homeassistant.helpers.selector")
+    selector.TextSelectorType = SimpleNamespace(PASSWORD="password")
+    selector.TextSelectorConfig = lambda **kwargs: kwargs
+    selector.TextSelector = lambda config: config
+    selector.NumberSelectorMode = SimpleNamespace(BOX="box")
+    selector.NumberSelectorConfig = lambda **kwargs: kwargs
+    selector.NumberSelector = lambda config: config
+    modules = {
+        "probatio": probatio, "homeassistant": ModuleType("homeassistant"),
+        "homeassistant.config_entries": entries, "homeassistant.const": const,
+        "homeassistant.helpers": ModuleType("homeassistant.helpers"),
+        "homeassistant.helpers.selector": selector,
+    }
+    with patch.dict(sys.modules, modules):
+        sys.modules.pop("custom_components.tauron.config_flow", None)
+        return importlib.import_module("custom_components.tauron.config_flow")
+
+
+class ConfigFlowTests(unittest.TestCase):
+    def test_options_flow_validates_whole_hours(self):
+        module = load_config_flow()
+        flow = module.TauronConfigFlow.async_get_options_flow(None)
+        form = asyncio.run(flow.async_step_init())
+        self.assertEqual(form["data_schema"]["update_interval_hours"]["step"], 1)
+        for value in (0, -1, 1.5, True, float("nan"), float("inf"), 10**1000):
+            with self.subTest(value=value):
+                result = asyncio.run(flow.async_step_init({"update_interval_hours": value}))
+                self.assertEqual(result["errors"]["base"], "invalid_interval")
+        for value in (1, 6, 24.0):
+            with self.subTest(value=value):
+                result = asyncio.run(flow.async_step_init({"update_interval_hours": value}))
+                self.assertEqual(result["data"], {"update_interval_hours": int(value)})
+
+    def test_options_flow_preserves_other_options(self):
+        module = load_config_flow()
+        flow = module.TauronConfigFlow.async_get_options_flow(None)
+        flow.config_entry.options = {"other": "preserved"}
+        result = asyncio.run(flow.async_step_init({"update_interval_hours": 12}))
+        self.assertEqual(result["data"], {"other": "preserved", "update_interval_hours": 12})
+
+    def test_validate_credentials_closes_client_and_rejects_empty_account(self):
+        flow = load_config_flow()
+        client = Mock()
+        client.get_payers.return_value = [object()]
+        with patch.object(flow, "TauronClient") as factory:
+            factory.return_value.__enter__.return_value = client
+            flow.validate_credentials("user", "secret", "path")
+            client.login.assert_called_once()
+            client.save_session.assert_called_once()
+            factory.return_value.__exit__.assert_called_once()
+            client.get_payers.return_value = []
+            with self.assertRaises(TauronError):
+                flow.validate_credentials("user", "secret", "path")
+            client.save_session.assert_called_once()
+
+    def test_user_flow_success_and_errors(self):
+        module = load_config_flow()
+        flow = module.TauronConfigFlow()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        flow.hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: "/storage/session"),
+                                    async_add_executor_job=executor)
+        data = {"username": " USER@example.com ", "password": "secret"}
+        with patch.object(module, "validate_credentials") as validate:
+            result = asyncio.run(flow.async_step_user(data))
+            self.assertEqual(result["type"], "create_entry")
+            self.assertEqual(result["data"]["username"], "USER@example.com")
+            self.assertEqual(flow.unique_id, "user@example.com")
+            validate.side_effect = AuthenticationError("bad")
+            self.assertEqual(asyncio.run(flow.async_step_user(data))["errors"]["base"], "invalid_auth")
+            validate.side_effect = RequestsConnectionError("offline")
+            self.assertEqual(asyncio.run(flow.async_step_user(data))["errors"]["base"], "cannot_connect")
+
+    def test_reauthentication_updates_password(self):
+        module = load_config_flow()
+        flow = module.TauronConfigFlow()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        flow.hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: "/storage/session"),
+                                    async_add_executor_job=executor)
+        flow.entry = SimpleNamespace(data={"username": "user"})
+        with patch.object(module, "validate_credentials"):
+            result = asyncio.run(flow.async_step_reauth_confirm({"password": "new"}))
+        self.assertEqual(result["data_updates"], {"password": "new"})
+
+    def test_validate_changed_login_preserves_only_matching_payers(self):
+        module = load_config_flow()
+        client = Mock()
+        client.get_payers.return_value = [SimpleNamespace(number="123")]
+        with patch.object(module, "TauronClient") as factory:
+            factory.return_value.__enter__.return_value = client
+            module.validate_credentials("new-user", "secret", "path", {"123"})
+            client.save_session.assert_called_once()
+            with self.assertRaises(module.AccountMismatch):
+                module.validate_credentials("other-user", "secret", "path", {"456"})
+            client.save_session.assert_called_once()
+
+    def test_reconfigure_updates_existing_entry_and_rejects_other_accounts(self):
+        module = load_config_flow()
+        flow = module.TauronConfigFlow()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        registry = SimpleNamespace(async_entry_for_domain_unique_id=Mock(return_value=None))
+        flow.hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: "/storage/session"),
+                                    config_entries=registry, async_add_executor_job=executor)
+        flow.entry = SimpleNamespace(entry_id="entry", data={"username": "old@example.com"},
+                                     runtime_data=SimpleNamespace(data={"123": object()}))
+        asyncio.run(flow.async_step_reconfigure())
+        self.assertEqual(flow.suggested_values, {"username": "old@example.com"})
+        with patch.object(module, "validate_credentials") as validate:
+            same = asyncio.run(flow.async_step_reconfigure({"username": "old@example.com", "password": "new"}))
+            self.assertEqual(same["type"], "abort")
+            self.assertIs(same["entry"], flow.entry)
+            self.assertEqual(same["data_updates"], {"username": "old@example.com", "password": "new"})
+            changed = asyncio.run(flow.async_step_reconfigure({"username": "new@example.com", "password": "new"}))
+            self.assertEqual(changed["unique_id"], "new@example.com")
+            self.assertEqual(validate.call_args.args[-1], {"123"})
+            validate.side_effect = module.AccountMismatch()
+            result = asyncio.run(flow.async_step_reconfigure({"username": "other@example.com", "password": "new"}))
+            self.assertEqual(result["errors"]["base"], "account_mismatch")
+            validate.side_effect = AuthenticationError("bad")
+            result = asyncio.run(flow.async_step_reconfigure({"username": "old@example.com", "password": "bad"}))
+            self.assertEqual(result["errors"]["base"], "invalid_auth")
+            validate.side_effect = RequestsConnectionError("offline")
+            result = asyncio.run(flow.async_step_reconfigure({"username": "old@example.com", "password": "new"}))
+            self.assertEqual(result["errors"]["base"], "cannot_connect")
+            registry.async_entry_for_domain_unique_id.return_value = SimpleNamespace(entry_id="other")
+            result = asyncio.run(flow.async_step_reconfigure({"username": "duplicate@example.com", "password": "new"}))
+            self.assertEqual(result["errors"]["base"], "already_configured")
+            registry.async_entry_for_domain_unique_id.return_value = None
+            flow.entry.runtime_data = None
+            result = asyncio.run(flow.async_step_reconfigure({"username": "new@example.com", "password": "new"}))
+            self.assertEqual(result["errors"]["base"], "cannot_verify_account")
+
+
+def load_coordinator():
+    const = ModuleType("homeassistant.const")
+    const.CONF_USERNAME = "username"
+    const.CONF_PASSWORD = "password"
+    exceptions = ModuleType("homeassistant.exceptions")
+    exceptions.ConfigEntryAuthFailed = type("ConfigEntryAuthFailed", (Exception,), {})
+    update = ModuleType("homeassistant.helpers.update_coordinator")
+    update.UpdateFailed = type("UpdateFailed", (Exception,), {})
+
+    class DataUpdateCoordinator:
+        def __init__(self, hass, _logger, **_kwargs):
+            self.hass = hass
+            self.update_interval = _kwargs["update_interval"]
+
+    update.DataUpdateCoordinator = DataUpdateCoordinator
+    storage = ModuleType("homeassistant.helpers.storage")
+    storage.Store = Mock(return_value=SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
+    modules = {
+        "homeassistant": ModuleType("homeassistant"), "homeassistant.const": const,
+        "homeassistant.exceptions": exceptions, "homeassistant.helpers": ModuleType("homeassistant.helpers"),
+        "homeassistant.helpers.storage": storage, "homeassistant.helpers.update_coordinator": update,
+    }
+    with patch.dict(sys.modules, modules):
+        sys.modules.pop("custom_components.tauron.coordinator", None)
+        return importlib.import_module("custom_components.tauron.coordinator")
+
+
+class CoordinatorTests(unittest.TestCase):
+    def test_close_cleans_old_session_after_login_change(self):
+        module = load_coordinator()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        with TemporaryDirectory() as directory:
+            old_path = Path(directory) / "old-session.json"
+            old_path.touch()
+            hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: str(Path(directory).joinpath(*args))),
+                                   async_add_executor_job=executor)
+            entry = SimpleNamespace(entry_id="entry", data={"username": "new", "password": "secret"}, options={})
+            coordinator = module.TauronCoordinator(hass, entry)
+            client = SimpleNamespace(close=Mock(), session_file=old_path, username="old", password="secret",
+                                     session=SimpleNamespace(close=Mock()))
+            coordinator.collector = SimpleNamespace(client=client)
+            asyncio.run(coordinator.async_close())
+            client.close.assert_not_called()
+            client.session.close.assert_called_once()
+            self.assertFalse(old_path.exists())
+
+    def test_close_after_password_change_keeps_new_session(self):
+        module = load_coordinator()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        with TemporaryDirectory() as directory:
+            hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: str(Path(directory).joinpath(*args))),
+                                   async_add_executor_job=executor)
+            entry = SimpleNamespace(entry_id="entry", data={"username": "user", "password": "new"}, options={})
+            coordinator = module.TauronCoordinator(hass, entry)
+            session_file = Path(module.session_path(hass, "user"))
+            session_file.parent.mkdir()
+            session_file.write_text("new session", encoding="utf-8")
+            client = SimpleNamespace(close=Mock(), session_file=session_file, username="user", password="old",
+                                     session=SimpleNamespace(close=Mock()))
+            coordinator.collector = SimpleNamespace(client=client)
+            asyncio.run(coordinator.async_close())
+            client.close.assert_not_called()
+            client.session.close.assert_called_once()
+            self.assertEqual(session_file.read_text(encoding="utf-8"), "new session")
+
+    def test_close_without_credential_change_persists_session(self):
+        module = load_coordinator()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        with TemporaryDirectory() as directory:
+            hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: str(Path(directory).joinpath(*args))),
+                                   async_add_executor_job=executor)
+            entry = SimpleNamespace(entry_id="entry", data={"username": "user", "password": "secret"}, options={})
+            coordinator = module.TauronCoordinator(hass, entry)
+            client = SimpleNamespace(close=Mock(), session_file=Path(module.session_path(hass, "user")),
+                                     username="user", password="secret", session=SimpleNamespace(close=Mock()))
+            coordinator.collector = SimpleNamespace(client=client)
+            asyncio.run(coordinator.async_close())
+            client.close.assert_called_once()
+            client.session.close.assert_not_called()
+
+    def test_update_success_and_error_mapping(self):
+        module = load_coordinator()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        hass = SimpleNamespace(config=SimpleNamespace(path=lambda *args: "/storage/session"),
+                               async_add_executor_job=executor)
+        entry = SimpleNamespace(entry_id="entry", data={"username": "user", "password": "secret"}, options={})
+        coordinator = module.TauronCoordinator(hass, entry)
+        self.assertEqual(coordinator.update_interval.total_seconds(), 6 * 3600)
+        entry.options = {"update_interval_hours": 3}
+        self.assertEqual(module.TauronCoordinator(hass, entry).update_interval.total_seconds(), 3 * 3600)
+        with patch.object(module, "TauronClient"):
+            asyncio.run(getattr(coordinator, "_async_setup")())
+        coordinator.collector.fetch = Mock(return_value={"payer": object()})
+        self.assertIn("payer", asyncio.run(getattr(coordinator, "_async_update_data")()))
+        coordinator.store.async_save.assert_awaited_once()
+        coordinator.collector.fetch.side_effect = AuthenticationError("bad")
+        with self.assertRaises(module.ConfigEntryAuthFailed):
+            asyncio.run(getattr(coordinator, "_async_update_data")())
+        coordinator.collector.fetch.side_effect = RequestsConnectionError("offline")
+        with self.assertRaises(module.UpdateFailed):
+            asyncio.run(getattr(coordinator, "_async_update_data")())
+
+    def test_setup_unload_and_failed_platform_cleanup(self):
+        const = ModuleType("homeassistant.const")
+        const.Platform = SimpleNamespace(SENSOR="sensor", BUTTON="button")
+        coordinator_module = ModuleType("custom_components.tauron.coordinator")
+        coordinator = SimpleNamespace(async_config_entry_first_refresh=AsyncMock(), async_close=AsyncMock())
+        coordinator_module.TauronCoordinator = Mock(return_value=coordinator)
+        entries = SimpleNamespace(async_forward_entry_setups=AsyncMock(),
+                                  async_unload_platforms=AsyncMock(return_value=True))
+        hass = SimpleNamespace(config_entries=entries)
+        entry = SimpleNamespace()
+        modules = {"homeassistant": ModuleType("homeassistant"), "homeassistant.const": const,
+                   "custom_components.tauron.coordinator": coordinator_module}
+        with patch.dict(sys.modules, modules):
+            self.assertTrue(asyncio.run(tauron.async_setup_entry(hass, entry)))
+            entries.async_forward_entry_setups.assert_awaited_once_with(entry, ["sensor", "button"])
+            self.assertIs(entry.runtime_data, coordinator)
+            self.assertTrue(asyncio.run(tauron.async_unload_entry(hass, entry)))
+            entries.async_unload_platforms.assert_awaited_once_with(entry, ["sensor", "button"])
+            coordinator.async_close.assert_awaited_once()
+            coordinator.async_close.reset_mock()
+            entries.async_forward_entry_setups.side_effect = RuntimeError("failed")
+            with self.assertRaises(RuntimeError):
+                asyncio.run(tauron.async_setup_entry(hass, entry))
+            coordinator.async_close.assert_awaited_once()

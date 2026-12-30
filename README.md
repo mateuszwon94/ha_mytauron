@@ -2,6 +2,18 @@
 
 Initial development setup for validating the read-only `tauron-api` client against a Tauron eBOK account.
 
+## Home Assistant custom integration
+
+Copy `custom_components/tauron` to the `custom_components/tauron` directory in the Home Assistant configuration directory and restart Home Assistant. Then select **Settings > Devices & services > Add integration > Mój Tauron** and enter the portal credentials. This is an unofficial integration that depends on the structure of `moj.tauron.pl` and has been developed against Home Assistant Core 2026.11.3.
+
+Home Assistant needs to install `tauron-api==0.1.0` and `pypdf==6.21.4` in its own environment. The local Windows venv is separate from Home Assistant's runtime.
+
+Each payer has sensors for all four balances, the next payment and its due date, open-invoice count, and the sum of open documents. The unread-message count is for the account inbox and is shown on every payer device; messages are never opened or marked as read. If a message's read status is unknown or the inbox cannot be retrieved, the count is unknown. A force refresh button on each payer updates the entire account immediately, without clearing the PDF cache. Each known usage point has its own device connected to the payer and its own invoice sensors when a PDF can be matched unambiguously. Invoice metadata, candidate billing dates and costs are also available as attributes of the latest-invoice sensor; corresponding individual sensors can be enabled in the entity registry. Invoices that cannot be matched are not exposed on the payer device. Obsolete payer invoice entities from earlier versions are removed; update any automations that used them to reference the appropriate usage point entities. The list of open documents is queried separately from the invoice count; if the portal does not provide usable data, these sensors are unknown rather than incorrectly reporting zero.
+
+Updates run every six hours by default. Change the interval in the integration's **Configure** options, in whole hours with a minimum of one hour. Reconfiguring the entry from its menu updates the login and password without removing entities; a changed login must have the same set of payers, verified against the loaded account, to avoid attaching existing entities to a different account. Recent invoices are inspected newest-first, across archive pages, until the newest identifiable invoice for every point is found. The first update may download many PDFs if several points have different invoice dates. A PDF that cannot be read, does not identify a known point, or refers to several points is not assigned speculatively; unresolved points remain unknown. A billing period is exposed only when the PDF contains one unique date range, which is a candidate rather than a guaranteed billing period. Older invoices may use estimated VAT allocation, identified by the `vat_method` attribute. Session cookies and parsed PDF results are cached in `.storage`; no PDF files are retained. When costs cannot be parsed, the partial result is cached and analysis retried after one day. The integration does not import historical invoice statistics.
+
+After installation, verify the payer balances and next payment against the portal, then compare the latest invoice number, amount, dates, usage point and cost breakdown with the PDF. Enable additional disabled sensors in the entity settings as needed. Protect Home Assistant configuration and backups: config entries contain credentials and the session cache grants account access.
+
 ## Environment
 
 The virtual environment uses Python 3.14.3, which meets the current Home Assistant Core requirement (Python 3.14.2 or newer) and `tauron-api`'s Python 3.10+ requirement.

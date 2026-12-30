@@ -1,0 +1,184 @@
+"""Offline tests of the Tauron data collector."""
+
+from decimal import Decimal
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock, patch
+
+from tauron_api import AuthenticationError, ParseError, TauronError
+
+from custom_components.tauron.data import TauronDataClient, explicitly_empty_invoices
+from custom_components.tauron.invoice_costs import CostBreakdown
+from custom_components.tauron.sensor_data import payer_values
+
+
+class TauronDataTests(unittest.TestCase):
+    def setUp(self):
+        self.client = Mock()
+        self.payer = SimpleNamespace(number="123")
+        self.points = [SimpleNamespace(number="590123456789012345"),
+                       SimpleNamespace(number="590987654321098765")]
+        self.client.get_payers.return_value = [self.payer]
+        self.client.iter_messages.return_value = []
+        self.client.get_balance.return_value = object()
+        self.client.get_open_invoices.return_value = []
+        self.client.get_usage_points.return_value = self.points
+        self.document = SimpleNamespace(id="1", number="FV/1", sod_id="a", amount_gross=Decimal("10"),
+                                        doc_type="FV", is_correction=False, url="/pdf")
+        self.documents = [self.document]
+        self.client.iter_documents.side_effect = lambda *args, **kwargs: iter(self.documents)
+        self.client.download_document.return_value.content = b"%PDF fake"
+
+    def test_ppe_attribution_and_cached_pdf(self):
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345 01.01.2026 - 31.01.2026")
+        collector = TauronDataClient(self.client)
+        costs = CostBreakdown(Decimal("2"), Decimal("8"), Decimal("5"), Decimal("5"))
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_costs", return_value=costs):
+            first = collector.fetch()["123"]
+            second = collector.fetch()["123"]
+        self.assertIn(self.points[0].number, first.point_invoices)
+        self.assertNotIn(self.points[1].number, first.point_invoices)
+        self.assertEqual(second.invoice.analysis.period_start.isoformat(), "2026-01-01")
+        self.client.download_document.assert_called_once()
+        restored = TauronDataClient(self.client, dict(collector.cache))
+        self.assertIn(self.points[0].number, restored.fetch()["123"].point_invoices)
+        self.client.download_document.assert_called_once()
+
+    def test_incomplete_cached_costs_are_recomputed(self):
+        key = "1:123:1:a:10"
+        cache = {key: {"point_numbers": sorted(point.number for point in self.points),
+                       "matches": [self.points[0].number], "period_start": None,
+                       "period_end": None, "costs": None}}
+        collector = TauronDataClient(self.client, cache)
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        costs = CostBreakdown(Decimal("2"), Decimal("8"), Decimal("5"), Decimal("5"))
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_costs", return_value=costs):
+            result = collector.fetch()["123"]
+        self.assertEqual(result.point_invoices[self.points[0].number].analysis.costs, costs)
+        self.assertEqual(collector.cache[key]["costs"]["fixed"], "2")
+        self.client.download_document.assert_called_once()
+
+    def test_unparseable_costs_are_not_downloaded_again_on_every_update(self):
+        collector = TauronDataClient(self.client)
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_costs", return_value=None):
+            first = collector.fetch()["123"]
+            second = collector.fetch()["123"]
+        self.assertIsNone(first.point_invoices[self.points[0].number].analysis.costs)
+        self.assertIsNone(second.point_invoices[self.points[0].number].analysis.costs)
+        self.client.download_document.assert_called_once()
+
+    def test_expired_incomplete_costs_are_recomputed(self):
+        key = "1:123:1:a:10"
+        cache = {key: {"point_numbers": sorted(point.number for point in self.points),
+                       "matches": [self.points[0].number], "period_start": None,
+                       "period_end": None, "costs": None,
+                       "costs_checked_at": "2000-01-01T00:00:00+00:00"}}
+        collector = TauronDataClient(self.client, cache)
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        costs = CostBreakdown(Decimal("2"), Decimal("8"), Decimal("5"), Decimal("5"))
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_costs", return_value=costs):
+            result = collector.fetch()["123"]
+        self.assertEqual(result.point_invoices[self.points[0].number].analysis.costs, costs)
+        self.client.download_document.assert_called_once()
+
+    def test_failed_or_ambiguous_pdf_does_not_assign_older_invoice(self):
+        older = SimpleNamespace(id="2", number="FV/2", sod_id="b", amount_gross=Decimal("10"),
+                                doc_type="FV", is_correction=False, url="/pdf")
+        self.documents = [self.document, older]
+        self.client.download_document.return_value.content = b"invalid"
+        result = TauronDataClient(self.client).fetch()["123"]
+        self.assertEqual(result.invoice.document, self.document)
+        self.assertEqual(result.point_invoices, {})
+        self.client.download_document.assert_called_once()
+
+    def test_missing_open_invoice_context_keeps_balance_without_inventing_zero(self):
+        self.client.get_open_invoices.side_effect = ParseError("missing context")
+        self.client.get_balance.return_value = SimpleNamespace(total=Decimal("0"), overdue=None,
+                                                               current=None, combined=None)
+        self.payer.next_payment_amount = None
+        self.payer.next_payment_due = None
+        self.documents = []
+        with patch("custom_components.tauron.data.explicitly_empty_invoices", return_value=False):
+            result = TauronDataClient(self.client).fetch()["123"]
+        values = payer_values(result)
+        self.assertEqual(values["balance"], Decimal("0"))
+        self.assertIsNone(values["open_invoice_count"])
+        self.assertIsNone(values["open_amount"])
+
+    def test_explicit_empty_portal_table_is_zero_but_other_responses_are_not(self):
+        payer = SimpleNamespace(number="12345678", system="T18")
+        client = Mock()
+        response = {
+            "ResultHtml": '<div class="invoice-row">Numer adresata: 12345678</div>'
+                          '<div class="row-table-container"><div>Brak faktur</div>'
+                          '<a>Sprawdź historię</a></div>'
+        }
+        client.request.return_value.json.return_value = response
+        with patch("custom_components.tauron.data.parsers.extract_view_model", return_value={}):
+            self.assertTrue(explicitly_empty_invoices(client, payer))
+            response["ResultHtml"] = response["ResultHtml"].replace("Brak faktur", "Błąd serwera")
+            self.assertFalse(explicitly_empty_invoices(client, payer))
+
+    def test_no_payers_is_an_update_failure(self):
+        self.client.get_payers.return_value = []
+        with self.assertRaises(TauronError):
+            TauronDataClient(self.client).fetch()
+
+    def test_unread_messages_are_counted_once_for_all_payers(self):
+        self.client.get_payers.return_value = [self.payer, SimpleNamespace(number="456")]
+        self.client.iter_messages.return_value = [SimpleNamespace(unread=True), SimpleNamespace(unread=False),
+                                                  SimpleNamespace(unread=True)]
+        self.documents = []
+        result = TauronDataClient(self.client).fetch()
+        self.assertEqual(result["123"].unread_message_count, 2)
+        self.assertEqual(result["456"].unread_message_count, 2)
+        self.client.iter_messages.assert_called_once_with()
+
+    def test_unknown_message_status_or_fetch_failure_does_not_invent_zero(self):
+        self.documents = []
+        self.assertEqual(TauronDataClient(self.client).fetch()["123"].unread_message_count, 0)
+        self.client.iter_messages.return_value = [SimpleNamespace(unread=None)]
+        self.assertIsNone(TauronDataClient(self.client).fetch()["123"].unread_message_count)
+
+        def interrupted_messages():
+            yield SimpleNamespace(unread=True)
+            raise TauronError("unavailable")
+
+        self.client.iter_messages.side_effect = interrupted_messages
+        self.assertIsNone(TauronDataClient(self.client).fetch()["123"].unread_message_count)
+        self.client.iter_messages.side_effect = AuthenticationError("expired")
+        with self.assertRaises(AuthenticationError):
+            TauronDataClient(self.client).fetch()
+
+    def test_multiple_point_matches_are_not_attributed(self):
+        page = SimpleNamespace(extract_text=lambda: "590123456789012345 590987654321098765")
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            result = TauronDataClient(self.client).fetch()["123"]
+        self.assertIsNotNone(result.invoice)
+        self.assertEqual(result.point_invoices, {})
+
+    def test_corrupt_cached_analysis_is_reloaded(self):
+        key = "1:123:1:a:10"
+        collector = TauronDataClient(self.client, {key: {"point_numbers": sorted(p.number for p in self.points)}})
+        page = SimpleNamespace(extract_text=lambda: "590123456789012345")
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            result = collector.fetch()["123"]
+        self.assertIn(self.points[0].number, result.point_invoices)
+        self.client.download_document.assert_called_once()
+
+    def test_scans_more_than_one_page_to_find_other_point(self):
+        self.documents = [SimpleNamespace(id=str(index), number=f"FV/{index}", sod_id=str(index),
+                                          amount_gross=Decimal("10"), doc_type="FV", is_correction=False,
+                                          url="/pdf") for index in range(21)]
+        pages = [SimpleNamespace(pages=[SimpleNamespace(extract_text=lambda: self.points[0].number)])] * 20
+        pages.append(SimpleNamespace(pages=[SimpleNamespace(extract_text=lambda: self.points[1].number)]))
+        with patch("custom_components.tauron.data.PdfReader", side_effect=pages):
+            result = TauronDataClient(self.client).fetch()["123"]
+        self.assertEqual(set(result.point_invoices), {point.number for point in self.points})
+        self.assertEqual(result.point_invoices[self.points[1].number].document.id, "20")
+        self.client.iter_documents.assert_called_once_with("123", kind="invoice", page_size=20)

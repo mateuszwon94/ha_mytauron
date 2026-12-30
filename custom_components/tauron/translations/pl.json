@@ -1,0 +1,55 @@
+{
+  "config": {
+    "step": {
+      "user": {"title": "Mój Tauron", "data": {"username": "Login", "password": "Hasło"}},
+      "reauth_confirm": {"title": "Ponowne logowanie", "data": {"password": "Hasło"}},
+      "reconfigure": {"title": "Zmień dane logowania", "data": {"username": "Login", "password": "Hasło"}}
+    },
+    "error": {"invalid_auth": "Nie udało się zalogować. Sprawdź dane logowania.", "cannot_connect": "Nie udało się pobrać danych z Taurona.", "already_configured": "To konto zostało już skonfigurowane.", "account_mismatch": "Nowy login nie ma tego samego zestawu płatników.", "cannot_verify_account": "Nie można potwierdzić tożsamości konta. Najpierw przywróć połączenie z obecnym kontem."},
+    "abort": {"already_configured": "To konto zostało już skonfigurowane.", "reauth_successful": "Dane logowania zostały zaktualizowane."}
+  },
+  "options": {
+    "step": {"init": {"title": "Ustawienia", "data": {"update_interval_hours": "Interwał odświeżania (godziny)"}}},
+    "error": {"invalid_interval": "Podaj liczbę całkowitych godzin nie mniejszą niż 1."}
+  },
+  "entity": {"sensor": {
+    "balance": {"name": "Saldo"},
+    "overdue": {"name": "Saldo przeterminowane"},
+    "current": {"name": "Saldo bieżące"},
+    "combined": {"name": "Saldo razem"},
+    "overdue_receivable": {"name": "Przeterminowana należność"},
+    "overdue_interest": {"name": "Przeterminowane odsetki"},
+    "current_receivable": {"name": "Bieżąca należność"},
+    "current_interest": {"name": "Bieżące odsetki"},
+    "combined_receivable": {"name": "Należność razem"},
+    "combined_interest": {"name": "Odsetki razem"},
+    "next_payment": {"name": "Następna płatność"},
+    "next_payment_due": {"name": "Termin następnej płatności"},
+    "open_invoice_count": {"name": "Liczba otwartych faktur"},
+    "open_amount": {"name": "Kwota otwartych dokumentów"},
+    "unread_message_count": {"name": "Nieprzeczytane wiadomości konta"},
+    "point_number": {"name": "Numer punktu poboru"},
+    "point_address": {"name": "Adres punktu poboru"},
+    "point_medium": {"name": "Medium"},
+    "point_tariff": {"name": "Taryfa"},
+    "point_power": {"name": "Moc umowna"},
+    "point_meter": {"name": "Numer licznika"},
+    "invoice": {"name": "Ostatnia faktura"},
+    "invoice_number": {"name": "Numer ostatniej faktury"},
+    "invoice_issue_date": {"name": "Data ostatniej faktury"},
+    "invoice_due_date": {"name": "Termin płatności ostatniej faktury"},
+    "invoice_status": {"name": "Status ostatniej faktury"},
+    "invoice_type": {"name": "Typ ostatniej faktury"},
+    "invoice_amount_net": {"name": "Ostatnia faktura netto"},
+    "invoice_consumption": {"name": "Zużycie na ostatniej fakturze"},
+    "invoice_period_start": {"name": "Początek okresu faktury"},
+    "invoice_period_end": {"name": "Koniec okresu faktury"},
+    "invoice_period_days": {"name": "Liczba dni okresu faktury"},
+    "invoice_fixed": {"name": "Faktura – część stała"},
+    "invoice_variable": {"name": "Faktura – część zmienna"},
+    "invoice_sales": {"name": "Faktura – sprzedaż"},
+    "invoice_distribution": {"name": "Faktura – dystrybucja"},
+    "invoice_average_price": {"name": "Średnia cena zmienna energii"},
+    "invoice_vat_method": {"name": "Sposób rozliczenia VAT"}
+  }, "button": {"force_refresh": {"name": "Wymuś odświeżenie"}}}
+}
