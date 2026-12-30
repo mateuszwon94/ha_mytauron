@@ -17,6 +17,7 @@ from .invoice_helpers import billing_period, match_corrected_invoice, match_usag
 
 _LOGGER = logging.getLogger(__name__)
 ARCHIVE_PAGE_SIZE = 20
+HISTORY_ATTEMPTS = 3
 PARSER_VERSION = 1
 FAILED_COST_RETRY_INTERVAL = timedelta(days=1)
 
@@ -83,12 +84,32 @@ class PayerData:
     point_corrections: dict[str, CorrectionData] = field(default_factory=dict)
 
 
+@dataclass
+class InvoiceHistory:
+    """Archived invoices and corrections of one usage point, oldest first."""
+
+    invoices: list[InvoiceData] = field(default_factory=list)
+    corrections: list[CorrectionData] = field(default_factory=list)
+
+
+@dataclass
+class HistoryResult:
+    """Archived documents by payer and usage point, with counts of omitted ones."""
+
+    points: dict[tuple[str, str], InvoiceHistory] = field(default_factory=dict)
+    invoices: int = 0
+    corrections: int = 0
+    skipped: int = 0
+    missing_costs: int = 0
+
+
 class TauronDataClient:
     """Collect data with a single synchronous SDK session."""
 
     def __init__(self, client, cache: dict | None = None):
         self.client = client
         self.cache = cache if cache is not None else {}
+        self.stopped = False
 
     def _download_text(self, document) -> str | None:
         """Return the text of a document PDF, or None when it has none."""
@@ -98,11 +119,12 @@ class TauronDataClient:
         text = extract_pdf_text(PdfReader(BytesIO(downloaded.content)))
         return text if text.strip() else None
 
-    def _analyze(self, payer_number: str, document, point_numbers: list[str]) -> InvoiceAnalysis | None:
+    def _analyze(self, payer_number: str, document, point_numbers: list[str],
+                 force: bool = False) -> InvoiceAnalysis | None:
         if not document.url:
             return None
         key = f"{PARSER_VERSION}:{payer_number}:{document.id}:{document.sod_id}:{document.amount_gross}"
-        cached = self.cache.get(key)
+        cached = None if force else self.cache.get(key)
         if cached is not None:
             try:
                 costs_checked_at = cached.get("costs_checked_at")
@@ -149,10 +171,11 @@ class TauronDataClient:
         }
         return analysis
 
-    def _analyze_correction(self, payer_number: str, document, point_numbers: list[str]) -> dict | None:
+    def _analyze_correction(self, payer_number: str, document, point_numbers: list[str],
+                            force: bool = False) -> dict | None:
         """Return the cached usage points and original invoice number of a correction."""
         key = f"correction:{PARSER_VERSION}:{payer_number}:{document.id}:{document.sod_id}:{document.amount_gross}"
-        cached = self.cache.get(key)
+        cached = None if force else self.cache.get(key)
         if (isinstance(cached, dict) and cached.get("point_numbers") == sorted(point_numbers)
                 and isinstance(cached.get("matches"), list) and "original_number" in cached):
             return cached
@@ -192,6 +215,55 @@ class TauronDataClient:
             raise
         except (TauronError, RequestException, PyPdfError, OSError, ValueError):
             _LOGGER.warning("Unable to retrieve correction invoices; will retry on the next update")
+        return result
+
+    def _analyze_archived(self, analyze, payer_number: str, document, point_numbers: list[str], force: bool):
+        """Analyze an archived document, retrying because one failure would leave a gap in the history."""
+        if self.stopped:
+            raise TauronError("The invoice history import was stopped")
+        if not document.url:
+            return None
+        for _attempt in range(HISTORY_ATTEMPTS):
+            try:
+                analysis = analyze(payer_number, document, point_numbers, force)
+            except AuthenticationError:
+                raise
+            except (TauronError, RequestException, PyPdfError, OSError, ValueError):
+                continue
+            if analysis is not None:
+                return analysis
+        return None
+
+    def fetch_history(self, force: bool = False) -> HistoryResult:
+        """Read every archived invoice and correction that belongs to exactly one usage point."""
+        result = HistoryResult()
+        for payer in self.client.get_payers(refresh=True):
+            point_numbers = [point.number for point in self.client.get_usage_points(payer.number) if point.number]
+            if not point_numbers:
+                continue
+            for document in reversed(list(self.client.iter_documents(payer.number, kind="invoice"))):
+                if document.doc_type.upper() != "FV" or document.is_correction:
+                    continue
+                analysis = self._analyze_archived(self._analyze, payer.number, document, point_numbers, force)
+                if analysis is None or len(analysis.matches) != 1 or document.issue_date is None:
+                    result.skipped += 1
+                    continue
+                key = (payer.number, next(iter(analysis.matches)))
+                result.points.setdefault(key, InvoiceHistory()).invoices.append(InvoiceData(document, analysis))
+                result.invoices += 1
+                result.missing_costs += analysis.costs is None
+            for document in reversed(list(self.client.iter_documents(payer.number, kind="correction"))):
+                if document.doc_type.upper() != "FK":
+                    continue
+                analysis = self._analyze_archived(self._analyze_correction, payer.number, document,
+                                                  point_numbers, force)
+                if analysis is None or len(analysis["matches"]) != 1 or document.issue_date is None:
+                    result.skipped += 1
+                    continue
+                key = (payer.number, analysis["matches"][0])
+                result.points.setdefault(key, InvoiceHistory()).corrections.append(
+                    CorrectionData(document, analysis["original_number"]))
+                result.corrections += 1
         return result
 
     def fetch(self) -> dict[str, PayerData]:

@@ -12,7 +12,7 @@ from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import selector
 
-from .const import CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS, DOMAIN, session_path
+from .const import CONF_IMPORT_HISTORY, CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS, DOMAIN, session_path
 
 SCHEMA = vol.Schema({
     vol.Required(CONF_USERNAME): str,
@@ -63,6 +63,7 @@ class TauronConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def async_step_user(self, user_input=None):
         errors = {}
+        import_history = bool((user_input or {}).get(CONF_IMPORT_HISTORY, False))
         if user_input is not None:
             username = user_input[CONF_USERNAME].strip()
             await self.async_set_unique_id(username.lower())
@@ -76,8 +77,11 @@ class TauronConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             except (TauronError, RequestException, OSError, ValueError):
                 errors["base"] = "cannot_connect"
             else:
-                return self.async_create_entry(title=username, data={**user_input, CONF_USERNAME: username})
-        return self.async_show_form(step_id="user", data_schema=SCHEMA, errors=errors)
+                return self.async_create_entry(title=username,
+                                               data={CONF_USERNAME: username, CONF_PASSWORD: user_input[CONF_PASSWORD]},
+                                               options={CONF_IMPORT_HISTORY: import_history})
+        schema = SCHEMA.extend({vol.Required(CONF_IMPORT_HISTORY, default=import_history): bool})
+        return self.async_show_form(step_id="user", data_schema=schema, errors=errors)
 
     async def async_step_reauth(self, _entry_data):
         return await self.async_step_reauth_confirm()
@@ -142,14 +146,17 @@ class TauronConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
 
 class TauronOptionsFlow(config_entries.OptionsFlowWithReload):
-    """Configure the polling interval on an existing entry."""
+    """Configure the polling interval and history import on an existing entry."""
 
     async def async_step_init(self, user_input=None):
         errors = {}
         if user_input is not None:
             value = user_input[CONF_UPDATE_INTERVAL_HOURS]
             if valid_interval(value):
-                return self.async_create_entry(data={**self.config_entry.options, CONF_UPDATE_INTERVAL_HOURS: int(value)})
+                return self.async_create_entry(data={
+                    **self.config_entry.options, CONF_UPDATE_INTERVAL_HOURS: int(value),
+                    CONF_IMPORT_HISTORY: user_input.get(CONF_IMPORT_HISTORY, False),
+                })
             errors["base"] = "invalid_interval"
         current = self.config_entry.options.get(CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS)
         schema = vol.Schema({
@@ -157,5 +164,7 @@ class TauronOptionsFlow(config_entries.OptionsFlowWithReload):
                 selector.NumberSelectorConfig(min=1, step=1, unit_of_measurement="h",
                                               mode=selector.NumberSelectorMode.BOX)
             ),
+            vol.Required(CONF_IMPORT_HISTORY,
+                         default=(user_input or self.config_entry.options).get(CONF_IMPORT_HISTORY, False)): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)

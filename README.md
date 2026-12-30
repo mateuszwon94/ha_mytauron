@@ -12,6 +12,7 @@ Salda, płatności i faktury z portalu [Mój TAURON](https://moj.tauron.pl) w Tw
 - 💰 saldo, zaległości i termin następnej płatności
 - 🧾 ostatnią fakturę ze zużyciem i okresem rozliczeniowym
 - 📊 podział kosztów na część stałą i zmienną oraz sprzedaż i dystrybucję
+- 📈 historię wartości ze starych faktur na wykresach sensorów
 - 🏠 obsługę wielu płatników i punktów poboru na jednym koncie
 - 🔒 dostęp tylko do odczytu: integracja niczego nie opłaca ani nie zmienia na koncie
 
@@ -51,7 +52,7 @@ Potrzebujesz konta w portalu [Mój TAURON](https://moj.tauron.pl). Integracja po
 [![Dodaj integrację Mój Tauron do swojego Home Assistant.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=tauron)
 
 1. Kliknij przycisk powyżej albo przejdź do **Ustawienia** > **Urządzenia oraz usługi** > **Dodaj integrację** i wyszukaj **Mój Tauron**.
-2. Podaj login i hasło do portalu Mój TAURON.
+2. Podaj login i hasło do portalu Mój TAURON. Zaznacz **Pobierz historię faktur**, jeśli chcesz uzupełnić wykresy danymi ze starych faktur.
 3. Gotowe. Pierwsze pobieranie może chwilę potrwać, bo integracja analizuje faktury PDF.
 
 Dane odświeżają się **co 6 godzin**. Interwał zmienisz w opcjach integracji (minimum to 1 godzina), a przycisk **Wymuś odświeżenie** pobiera dane od razu.
@@ -89,6 +90,18 @@ Każdy płatnik i każdy punkt poboru to osobne urządzenie w Home Assistant. Se
 | Średnia cena zmienna energii | Część zmienna na 1 kWh |
 | Numer, status, typ, termin płatności, kwota netto, sposób rozliczenia VAT ⚪ | Szczegóły ostatniej faktury |
 | Ostatnia korekta: kwota, data, numer i numer korygowanej faktury ⚪ | Najnowsza faktura korygująca |
+
+## Historia faktur
+
+Integracja może pobrać wszystkie faktury z archiwum i uzupełnić nimi wykresy sensorów. Każda wartość obowiązuje od dnia wystawienia faktury do wystawienia następnej.
+
+- **Przy dodawaniu integracji:** zaznacz **Pobierz historię faktur**.
+- **W istniejącej integracji:** włącz to samo pole w jej opcjach.
+- **Ponownie, na żądanie:** w **Narzędzia deweloperskie** > **Akcje** uruchom **Importuj historię faktur** (`tauron.import_history`). Akcja analizuje wszystkie faktury od nowa i poprawia zapisane wartości. Użyj jej po aktualizacji, która poprawia odczyt faktur, albo po włączeniu kolejnego sensora.
+
+Import działa w tle, a przy kilkudziesięciu fakturach trwa zwykle kilka minut. Starsze dane zobaczysz w panelu **Historia** po wybraniu dłuższego okresu.
+
+Historię mają włączone sensory liczbowe punktu poboru: kwoty, zużycie, liczba dni, koszty, średnia cena i kwota korekty. Numery, statusy i daty jej nie mają, bo Home Assistant przechowuje długoterminowo tylko liczby. Faktury, której nie da się odczytać lub przypisać do jednego punktu, import nie uwzględnia.
 
 ## Przykład: przypomnienie o płatności
 

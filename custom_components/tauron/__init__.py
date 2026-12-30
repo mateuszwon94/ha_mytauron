@@ -1,6 +1,27 @@
 """Moj Tauron custom integration."""
 
-from .const import DOMAIN, session_path
+from .const import CONF_IMPORT_HISTORY, DOMAIN, SERVICE_IMPORT_HISTORY, session_path
+
+
+async def async_setup(hass, _config):
+    """Register the action that imports the invoice history."""
+    from homeassistant.config_entries import ConfigEntryState
+    from homeassistant.core import SupportsResponse
+    from homeassistant.exceptions import ServiceValidationError
+    import probatio as vol
+
+    async def import_history(call):
+        entry = hass.config_entries.async_get_entry(call.data["config_entry_id"])
+        if entry is None or entry.domain != DOMAIN or entry.state is not ConfigEntryState.LOADED:
+            raise ServiceValidationError(translation_domain=DOMAIN, translation_key="entry_not_loaded")
+        result = await entry.runtime_data.async_import_history(force=True)
+        await entry.runtime_data.async_request_refresh()
+        return result
+
+    hass.services.async_register(DOMAIN, SERVICE_IMPORT_HISTORY, import_history,
+                                 schema=vol.Schema({vol.Required("config_entry_id"): str}),
+                                 supports_response=SupportsResponse.OPTIONAL)
+    return True
 
 
 async def async_setup_entry(hass, entry):
@@ -17,6 +38,8 @@ async def async_setup_entry(hass, entry):
     except BaseException:
         await coordinator.async_close()
         raise
+    if entry.options.get(CONF_IMPORT_HISTORY):
+        entry.async_create_background_task(hass, coordinator.async_import_history_once(), f"{DOMAIN}_import_history")
     return True
 
 

@@ -4,15 +4,17 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import Decimal
 
-from homeassistant.components.sensor import SensorDeviceClass, SensorEntity
+from homeassistant.components.sensor import SensorDeviceClass, SensorEntity, SensorStateClass
 from homeassistant.const import UnitOfEnergy, UnitOfTime
 from homeassistant.core import callback
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
+from homeassistant.util import dt as dt_util
 
 from .const import DOMAIN
+from .history import AVERAGED_KEYS, HISTORY_KEYS
 from .sensor_data import payer_values, point_values
 
 PARALLEL_UPDATES = 0
@@ -146,6 +148,9 @@ class TauronSensor(CoordinatorEntity, SensorEntity):
         elif spec.kind == "price":
             self._attr_native_unit_of_measurement = "PLN/kWh"
             self._attr_suggested_display_precision = 4
+        if point_number is not None and spec.key in HISTORY_KEYS:
+            self._attr_state_class = (SensorStateClass.MEASUREMENT if spec.key in AVERAGED_KEYS
+                                      else SensorStateClass.TOTAL)
 
     @property
     def available(self):
@@ -167,6 +172,15 @@ class TauronSensor(CoordinatorEntity, SensorEntity):
     @property
     def native_value(self):
         return self._values().get(self._key)
+
+    @property
+    def last_reset(self):
+        """Start a new statistics cycle with every document, because its values replace the previous ones."""
+        if getattr(self, "_attr_state_class", None) != SensorStateClass.TOTAL:
+            return None
+        prefix = "correction" if self._key == "correction" else "invoice"
+        issued = self._values().get(f"{prefix}_issue_date")
+        return dt_util.start_of_local_day(issued) if issued else None
 
     @property
     def extra_state_attributes(self):

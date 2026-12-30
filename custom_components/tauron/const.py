@@ -4,8 +4,10 @@ from datetime import timedelta
 from hashlib import sha256
 
 DOMAIN = "tauron"
+CONF_IMPORT_HISTORY = "import_history"
 CONF_UPDATE_INTERVAL_HOURS = "update_interval_hours"
 DEFAULT_UPDATE_INTERVAL_HOURS = 6
+SERVICE_IMPORT_HISTORY = "import_history"
 UPDATE_INTERVAL = timedelta(hours=DEFAULT_UPDATE_INTERVAL_HOURS)
 
 

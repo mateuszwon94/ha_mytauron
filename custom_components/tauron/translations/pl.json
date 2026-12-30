@@ -1,7 +1,7 @@
 {
   "config": {
     "step": {
-      "user": {"title": "Mój Tauron", "data": {"username": "Login", "password": "Hasło"}},
+      "user": {"title": "Mój Tauron", "data": {"username": "Login", "password": "Hasło", "import_history": "Pobierz historię faktur"}, "data_description": {"import_history": "Pobiera wszystkie faktury z archiwum i uzupełnia nimi wykresy sensorów. Działa w tle i może potrwać kilka minut."}},
       "reauth_confirm": {"title": "Ponowne logowanie", "data": {"password": "Hasło"}},
       "reconfigure": {"title": "Zmień dane logowania", "data": {"username": "Login", "password": "Hasło"}}
     },
@@ -9,8 +9,21 @@
     "abort": {"already_configured": "To konto zostało już skonfigurowane.", "reauth_successful": "Dane logowania zostały zaktualizowane.", "reconfigure_successful": "Dane logowania zostały zmienione."}
   },
   "options": {
-    "step": {"init": {"title": "Ustawienia", "data": {"update_interval_hours": "Interwał odświeżania (godziny)"}}},
+    "step": {"init": {"title": "Ustawienia", "data": {"update_interval_hours": "Interwał odświeżania (godziny)", "import_history": "Pobierz historię faktur"}, "data_description": {"import_history": "Pobiera wszystkie faktury z archiwum i uzupełnia nimi wykresy sensorów. Import wykonuje się raz. Aby go powtórzyć, użyj akcji „Importuj historię faktur”."}}},
     "error": {"invalid_interval": "Podaj liczbę całkowitych godzin nie mniejszą niż 1."}
+  },
+  "exceptions": {
+    "entry_not_loaded": {"message": "Nie znaleziono wczytanej integracji Mój Tauron dla wybranego konta."},
+    "recorder_unavailable": {"message": "Historia wymaga integracji Recorder, która nie jest uruchomiona."},
+    "history_auth_failed": {"message": "Nie udało się zalogować do Taurona. Zaloguj się ponownie i powtórz import."},
+    "history_failed": {"message": "Nie udało się pobrać historii faktur z Taurona."}
+  },
+  "services": {
+    "import_history": {
+      "name": "Importuj historię faktur",
+      "description": "Pobiera i analizuje od nowa wszystkie faktury z archiwum, a następnie uzupełnia i poprawia historię włączonych sensorów.",
+      "fields": {"config_entry_id": {"name": "Konto", "description": "Konto Mój Tauron, którego historia ma zostać zaimportowana."}}
+    }
   },
   "entity": {"sensor": {
     "balance": {"name": "Saldo"},
