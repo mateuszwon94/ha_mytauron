@@ -3,8 +3,10 @@
 from datetime import date
 from decimal import Decimal
 import json
+from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -171,6 +173,52 @@ class TauronDataTests(unittest.TestCase):
             self.assertEqual((latest.number, latest.url, latest.amount_gross), ("FV/2", "/new", Decimal("7")))
             history = collector.fetch_history().points[("123", self.points[0].number)]
         self.assertEqual([item.document.number for item in history.invoices], ["FV/1", "FV/2"])
+
+    def test_pdfs_are_saved_once_since_the_chosen_date(self):
+        def invoice(number, day, **kwargs):
+            return SimpleNamespace(**{**vars(self.document), "number": number, "issue_date": date(2026, 2, day),
+                                      **kwargs})
+
+        self.client.iter_documents.side_effect = lambda *args, **kwargs: iter(
+            [self.correction("FK/1", issue_date=date(2026, 2, 9))] if kwargs["kind"] == "correction"
+            else [invoice("FV/3", 8), invoice("FV/2", 5), invoice("FV/1", 1)])
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345 01.01.2026 - 31.01.2026")
+        with TemporaryDirectory() as directory, \
+             patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            folder = Path(directory)
+            (folder / "my name FV_2.pdf").touch()
+            collector = TauronDataClient(self.client, None, directory, date(2026, 2, 5))
+            collector.fetch()
+            self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                             ["2026-01 Tauron FV_3.pdf", "2026-02 Tauron korekta FK_1.pdf", "my name FV_2.pdf"])
+            self.assertEqual((folder / "2026-01 Tauron FV_3.pdf").read_bytes(), b"%PDF fake")
+            downloads = self.client.download_document.call_count
+            collector.fetch()
+            self.assertEqual(self.client.download_document.call_count, downloads)
+
+    def test_one_failed_download_does_not_stop_the_others(self):
+        self.documents = [SimpleNamespace(**{**vars(self.document), "number": number, "issue_date": date(2026, 2, 5)})
+                          for number in ("FV/2", "FV/1")]
+        pdf = self.client.download_document.return_value
+
+        def download(document):
+            if document.number == "FV/2":
+                raise TauronError("no image")
+            return pdf
+
+        self.client.download_document.side_effect = download
+        with TemporaryDirectory() as directory:
+            TauronDataClient(self.client, None, directory).fetch()
+            self.assertEqual([path.name for path in Path(directory).iterdir()], ["2026-02 Tauron FV_1.pdf"])
+
+    def test_missing_pdf_folder_keeps_the_data_and_is_not_created(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "nas"
+            collector = TauronDataClient(self.client, None, str(folder))
+            self.document.issue_date = date(2026, 2, 5)
+            self.assertIn("123", collector.fetch())
+            self.assertFalse(collector.pdf_folder_available)
+            self.assertFalse(folder.exists())
 
     def correction(self, number, **kwargs):
         return SimpleNamespace(**{"id": number, "number": number, "sod_id": "c", "amount_gross": Decimal("-5"),

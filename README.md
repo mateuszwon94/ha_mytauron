@@ -104,6 +104,15 @@ Import działa w tle, a przy kilkudziesięciu fakturach trwa zwykle kilka minut.
 
 Historię mają włączone sensory liczbowe punktu poboru: kwoty, zużycie, liczba dni, koszty, średnia cena i kwota korekty. Numery, statusy i daty jej nie mają, bo Home Assistant przechowuje długoterminowo tylko liczby. Faktury, której nie da się odczytać lub przypisać do jednego punktu, import nie uwzględnia.
 
+## Zapisywanie faktur PDF
+
+Integracja może zapisywać nowe faktury i korekty do wybranego folderu, na przykład na dysku sieciowym (NAS). Domyślnie jest to wyłączone.
+
+1. Dysk sieciowy dodaj w **Ustawienia** > **System** > **Pamięć masowa**, z zastosowaniem „Multimedia”. Pojawi się jako `/media/nazwa`.
+2. W opcjach integracji zaznacz **Zapisuj faktury PDF do folderu**, a w następnym kroku wybierz folder i datę, od której zapisywać faktury.
+
+Pliki mają nazwy takie jak `2026-01 Tauron E_AB_123456_0003_26.pdf`. Faktura, której numer jest już w nazwie dowolnego pliku PDF w folderze, jest pomijana. Gdy folder jest niedostępny, integracja pokazuje wpis w **Naprawach** i ponawia próbę przy następnym odświeżeniu, a sensory działają dalej.
+
 ## Przykład: przypomnienie o płatności
 
 Automatyzacja wysyła powiadomienie o 9:00, gdy do terminu płatności zostały najwyżej 3 dni. Podmień nazwy encji na swoje; znajdziesz je na stronie urządzenia płatnika.
@@ -159,7 +168,7 @@ Nie. Korekty mają osobne sensory i nie są doliczane do ostatniej faktury ani j
 <details>
 <summary>Gdzie są przechowywane moje dane?</summary>
 
-W Twoim Home Assistant. Login i hasło są w konfiguracji integracji, a sesja i wyniki analizy faktur w katalogu `.storage`. Pliki PDF nie są zapisywane. Integracja łączy się bezpośrednio z portalem TAURON. Chroń kopie zapasowe Home Assistant, bo zawierają te dane.
+W Twoim Home Assistant. Login i hasło są w konfiguracji integracji, a sesja i wyniki analizy faktur w katalogu `.storage`. Pliki PDF nie są zapisywane, chyba że włączysz to w opcjach. Integracja łączy się bezpośrednio z portalem TAURON. Chroń kopie zapasowe Home Assistant, bo zawierają te dane.
 
 </details>
 

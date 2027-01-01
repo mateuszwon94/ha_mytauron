@@ -9,8 +9,14 @@
     "abort": {"already_configured": "To konto zostało już skonfigurowane.", "reauth_successful": "Dane logowania zostały zaktualizowane.", "reconfigure_successful": "Dane logowania zostały zmienione."}
   },
   "options": {
-    "step": {"init": {"title": "Ustawienia", "data": {"update_interval_hours": "Interwał odświeżania (godziny)", "import_history": "Pobierz historię faktur"}, "data_description": {"import_history": "Pobiera wszystkie faktury z archiwum i uzupełnia nimi wykresy sensorów. Import wykonuje się raz. Aby go powtórzyć, użyj akcji „Importuj historię faktur”."}}},
-    "error": {"invalid_interval": "Podaj liczbę całkowitych godzin nie mniejszą niż 1."}
+    "step": {
+      "init": {"title": "Ustawienia", "data": {"update_interval_hours": "Interwał odświeżania (godziny)", "import_history": "Pobierz historię faktur", "save_pdf": "Zapisuj faktury PDF do folderu"}, "data_description": {"import_history": "Pobiera wszystkie faktury z archiwum i uzupełnia nimi wykresy sensorów. Import wykonuje się raz. Aby go powtórzyć, użyj akcji „Importuj historię faktur”.", "save_pdf": "Po włączeniu w następnym kroku wybierzesz folder."}},
+      "pdf": {"title": "Folder na faktury PDF", "description": "Dysk sieciowy (NAS) dodasz w Ustawienia → System → Pamięć masowa → Dodaj magazyn sieciowy, z zastosowaniem „Multimedia”. Tam podajesz adres, login i hasło. Pojawi się tu jako /media/nazwa.", "data": {"pdf_folder": "Folder", "pdf_since": "Zapisuj faktury wystawione od"}, "data_description": {"pdf_folder": "Wybierz z listy albo wpisz własną ścieżkę. Brakujący ostatni folder zostanie utworzony.", "pdf_since": "Cofnij datę, aby pobrać też starsze faktury. Faktury, których numer jest już w nazwie pliku w folderze, są pomijane."}}
+    },
+    "error": {"invalid_interval": "Podaj liczbę całkowitych godzin nie mniejszą niż 1.", "folder_not_allowed": "Home Assistant nie ma dostępu do tego folderu. Użyj folderu w /media.", "folder_not_found": "Nie ma takiego folderu.", "folder_not_writable": "Nie można zapisywać w tym folderze. Sprawdź uprawnienia konta do dysku sieciowego."}
+  },
+  "issues": {
+    "pdf_folder_unavailable": {"title": "Folder na faktury jest niedostępny", "description": "Nie można otworzyć folderu {folder}. Sprawdź, czy dysk sieciowy działa. Faktury zapiszą się same, gdy folder wróci."}
   },
   "exceptions": {
     "entry_not_loaded": {"message": "Nie znaleziono wczytanej integracji Mój Tauron dla wybranego konta."},

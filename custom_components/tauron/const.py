@@ -5,6 +5,9 @@ from hashlib import sha256
 
 DOMAIN = "tauron"
 CONF_IMPORT_HISTORY = "import_history"
+CONF_SAVE_PDF = "save_pdf"
+CONF_PDF_FOLDER = "pdf_folder"
+CONF_PDF_SINCE = "pdf_since"
 CONF_UPDATE_INTERVAL_HOURS = "update_interval_hours"
 DEFAULT_UPDATE_INTERVAL_HOURS = 6
 SERVICE_IMPORT_HISTORY = "import_history"

@@ -14,6 +14,7 @@ from tauron_api.models import Document
 
 from ._vendor.pypdf import PdfReader
 from ._vendor.pypdf.errors import PyPdfError
+from . import pdf_archive
 from .invoice_costs import CostBreakdown, ProsumerSummary, extract_costs, extract_pdf_text, extract_prosumer
 from .invoice_helpers import billing_period, match_corrected_invoice, match_usage_points
 
@@ -111,7 +112,10 @@ class HistoryResult:
 class TauronDataClient:
     """Collect data with a single synchronous SDK session."""
 
-    def __init__(self, client, cache: dict | None = None):
+    def __init__(self, client, cache: dict | None = None, pdf_folder: str | None = None, pdf_since: date | None = None):
+        self.pdf_folder = pdf_folder
+        self.pdf_since = pdf_since or date.min
+        self.pdf_folder_available = True
         self.client = client
         self.cache = cache if cache is not None else {}
         self.stopped = False
@@ -226,6 +230,39 @@ class TauronDataClient:
             ))
         pending.sort(key=lambda document: document.issue_date, reverse=True)
         return chain(pending, first, archived)
+
+    def _save_pdfs(self, payer_number: str, open_invoices: list | None, point_numbers: list[str]) -> None:
+        """Save new invoices and corrections to the folder chosen in the options."""
+        if not self.pdf_folder:
+            return
+        folder = pdf_archive.available_folder(self.pdf_folder)
+        self.pdf_folder_available = folder is not None
+        if folder is None:
+            return
+        try:
+            documents = [document for document in chain(
+                self._invoice_documents(payer_number, open_invoices),
+                self.client.iter_documents(payer_number, kind="correction"),
+            ) if document.url and document.issue_date and document.issue_date >= self.pdf_since]
+        except AuthenticationError:
+            raise
+        except (TauronError, RequestException, OSError, ValueError) as error:
+            _LOGGER.warning("Unable to list invoices to save (%s); will retry on the next update", type(error).__name__)
+            return
+        for document in documents:
+            try:
+                if pdf_archive.is_saved(folder, document.number):
+                    continue
+                analysis = None if document.is_correction else self._analyze(payer_number, document, point_numbers)
+                name = pdf_archive.file_name(
+                    "Tauron korekta" if document.is_correction else "Tauron", document.number,
+                    analysis.period_start if analysis else None, analysis.period_end if analysis else None,
+                    document.issue_date)
+                pdf_archive.save(folder, name, self.client.download_document(document).content)
+            except AuthenticationError:
+                raise
+            except (TauronError, RequestException, OSError, ValueError) as error:
+                _LOGGER.warning("Unable to save an invoice PDF (%s); will retry on the next update", type(error).__name__)
 
     def _latest_corrections(self, payer_number: str, points: dict) -> dict[str, CorrectionData]:
         """Find the newest correction invoice of every point without failing the whole update."""
@@ -350,6 +387,7 @@ class TauronDataClient:
                 _LOGGER.warning("Usage-point details are unavailable for a Tauron payer")
                 usage_points = []
             points = {point.number: point for point in usage_points if point.number}
+            self._save_pdfs(payer.number, open_invoices, list(points))
             documents = self._invoice_documents(payer.number, open_invoices)
             invoice = None
             point_invoices = {}

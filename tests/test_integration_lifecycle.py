@@ -1,6 +1,7 @@
 """Isolated tests for Home Assistant config flow and coordinator errors."""
 
 import asyncio
+from datetime import datetime
 import importlib
 import sys
 from pathlib import Path
@@ -73,6 +74,10 @@ def load_config_flow():
         def async_show_form(self, **kwargs):
             return {"type": "form", **kwargs}
 
+        def add_suggested_values_to_schema(self, schema, values):
+            self.suggested_values = values
+            return schema
+
     entries.OptionsFlowWithReload = OptionsFlowWithReload
     const = ModuleType("homeassistant.const")
     const.CONF_USERNAME = "username"
@@ -84,8 +89,14 @@ def load_config_flow():
     selector.NumberSelectorMode = SimpleNamespace(BOX="box")
     selector.NumberSelectorConfig = lambda **kwargs: kwargs
     selector.NumberSelector = lambda config: config
+    selector.BooleanSelector = selector.DateSelector = lambda: None
+    selector.SelectSelectorMode = SimpleNamespace(DROPDOWN="dropdown")
+    selector.SelectSelectorConfig = lambda **kwargs: kwargs
+    selector.SelectSelector = lambda config: config
+    util = ModuleType("homeassistant.util")
+    util.dt = SimpleNamespace(now=lambda: datetime(2026, 2, 1))
     modules = {
-        "probatio": probatio, "homeassistant": ModuleType("homeassistant"),
+        "probatio": probatio, "homeassistant": ModuleType("homeassistant"), "homeassistant.util": util,
         "homeassistant.config_entries": entries, "homeassistant.const": const,
         "homeassistant.helpers": ModuleType("homeassistant.helpers"),
         "homeassistant.helpers.selector": selector,
@@ -108,14 +119,46 @@ class ConfigFlowTests(unittest.TestCase):
         for value in (1, 6, 24.0):
             with self.subTest(value=value):
                 result = asyncio.run(flow.async_step_init({"update_interval_hours": value}))
-                self.assertEqual(result["data"], {"update_interval_hours": int(value), "import_history": False})
+                self.assertEqual(result["data"], {"update_interval_hours": int(value), "import_history": False,
+                                                  "save_pdf": False})
 
     def test_options_flow_preserves_other_options(self):
         module = load_config_flow()
         flow = module.TauronConfigFlow.async_get_options_flow(None)
         flow.config_entry.options = {"other": "preserved"}
         result = asyncio.run(flow.async_step_init({"update_interval_hours": 12, "import_history": True}))
-        self.assertEqual(result["data"], {"other": "preserved", "update_interval_hours": 12, "import_history": True})
+        self.assertEqual(result["data"], {"other": "preserved", "update_interval_hours": 12, "import_history": True,
+                                          "save_pdf": False})
+
+    def test_options_flow_checks_the_pdf_folder(self):
+        module = load_config_flow()
+
+        async def executor(function, *args):
+            return function(*args)
+
+        with TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "media" / "nas").mkdir(parents=True)
+            (root / "www").mkdir()
+            flow = module.TauronConfigFlow.async_get_options_flow(None)
+            flow.hass = SimpleNamespace(
+                async_add_executor_job=executor,
+                config=SimpleNamespace(path=root.joinpath, allowlist_external_dirs={str(root / "media")},
+                                       is_allowed_path=lambda path: Path(path).is_relative_to(root)))
+            form = asyncio.run(flow.async_step_init({"update_interval_hours": 6, "save_pdf": True}))
+            self.assertEqual(form["step_id"], "pdf")
+            self.assertEqual(form["data_schema"]["pdf_folder"]["options"], [str(root / "media" / "nas")])
+            self.assertEqual(flow.suggested_values["pdf_since"], "2026-02-01")
+            for folder, error in (("/etc", "folder_not_allowed"), (str(root / "www"), "folder_not_allowed"),
+                                  (str(root / "media" / "missing" / "power"), "folder_not_found")):
+                with self.subTest(error=error):
+                    form = asyncio.run(flow.async_step_pdf({"pdf_folder": folder, "pdf_since": "2026-01-01"}))
+                    self.assertEqual(form["errors"], {"pdf_folder": error})
+            folder = root / "media" / "nas" / "power"
+            result = asyncio.run(flow.async_step_pdf({"pdf_folder": f"{folder}/", "pdf_since": "2026-01-01"}))
+            self.assertEqual(result["data"], {"update_interval_hours": 6, "import_history": False, "save_pdf": True,
+                                              "pdf_folder": str(folder), "pdf_since": "2026-01-01"})
+            self.assertTrue(folder.is_dir())
 
     def test_validate_credentials_closes_client_and_rejects_empty_account(self):
         flow = load_config_flow()
@@ -242,11 +285,14 @@ def load_coordinator():
             self.update_interval = _kwargs["update_interval"]
 
     update.DataUpdateCoordinator = DataUpdateCoordinator
+    helpers = ModuleType("homeassistant.helpers")
+    helpers.issue_registry = SimpleNamespace(async_create_issue=Mock(), async_delete_issue=Mock(),
+                                             IssueSeverity=SimpleNamespace(WARNING="warning"))
     storage = ModuleType("homeassistant.helpers.storage")
     storage.Store = Mock(return_value=SimpleNamespace(async_load=AsyncMock(return_value={}), async_save=AsyncMock()))
     modules = {
         "homeassistant": ModuleType("homeassistant"), "homeassistant.const": const,
-        "homeassistant.exceptions": exceptions, "homeassistant.helpers": ModuleType("homeassistant.helpers"),
+        "homeassistant.exceptions": exceptions, "homeassistant.helpers": helpers,
         "homeassistant.helpers.storage": storage, "homeassistant.helpers.update_coordinator": update,
     }
     with patch.dict(sys.modules, modules):
@@ -378,6 +424,18 @@ class CoordinatorTests(unittest.TestCase):
         coordinator.collector.fetch.side_effect = RequestsConnectionError("offline")
         with self.assertRaises(module.UpdateFailed):
             asyncio.run(getattr(coordinator, "_async_update_data")())
+
+    def test_unavailable_pdf_folder_is_reported_until_it_returns(self):
+        module = load_coordinator()
+        coordinator = module.TauronCoordinator(SimpleNamespace(), SimpleNamespace(entry_id="entry", options={}))
+        coordinator.collector = SimpleNamespace(pdf_folder="/media/nas", pdf_folder_available=False)
+        coordinator._report_pdf_folder()
+        self.assertEqual(module.ir.async_create_issue.call_args.args[2], "pdf_folder_entry")
+        module.ir.async_delete_issue.assert_not_called()
+        coordinator.collector.pdf_folder_available = True
+        coordinator._report_pdf_folder()
+        module.ir.async_delete_issue.assert_called_once()
+        module.ir.async_create_issue.assert_called_once()
 
     def test_history_is_imported_once_and_retried_after_failure(self):
         module = load_coordinator()
