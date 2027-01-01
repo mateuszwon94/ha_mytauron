@@ -10,6 +10,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from tauron_api import AuthenticationError, ParseError, TauronError
+from tauron_api.models import OpenInvoice
 
 from custom_components.tauron.data import TauronDataClient, explicitly_empty_invoices
 from custom_components.tauron.invoice_costs import CostBreakdown, ProsumerSummary
@@ -149,6 +150,27 @@ class TauronDataTests(unittest.TestCase):
             self.assertTrue(explicitly_empty_invoices(client, payer))
             response["ResultHtml"] = response["ResultHtml"].replace("Brak faktur", "Błąd serwera")
             self.assertFalse(explicitly_empty_invoices(client, payer))
+
+    def open_invoice(self, number, day, **kwargs):
+        return OpenInvoice(**{"number": number, "type": "Faktura", "issue_date": date(2026, 2, day), "info": None,
+                              "due_date": None, "amount_to_pay": Decimal("7"), "charge_id": None,
+                              "document_url": "/new", **kwargs})
+
+    def test_open_invoice_missing_from_the_archive_is_the_latest_one(self):
+        self.document.issue_date = date(2026, 2, 5)
+        self.client.get_usage_points.return_value = self.points[:1]
+        self.client.get_open_invoices.return_value = [
+            self.open_invoice("OLD", 1), self.open_invoice(" FV/1 ", 5), self.open_invoice("NOTE", 9, type="Nota"),
+            self.open_invoice("FK/1", 9, type="Faktura korekta"), self.open_invoice("NO PDF", 9, document_url=None),
+            self.open_invoice("FV/2", 8),
+        ]
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        collector = TauronDataClient(self.client)
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            latest = collector.fetch()["123"].point_invoices[self.points[0].number].document
+            self.assertEqual((latest.number, latest.url, latest.amount_gross), ("FV/2", "/new", Decimal("7")))
+            history = collector.fetch_history().points[("123", self.points[0].number)]
+        self.assertEqual([item.document.number for item in history.invoices], ["FV/1", "FV/2"])
 
     def correction(self, number, **kwargs):
         return SimpleNamespace(**{"id": number, "number": number, "sod_id": "c", "amount_gross": Decimal("-5"),
