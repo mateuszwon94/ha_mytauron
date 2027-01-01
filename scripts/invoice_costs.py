@@ -27,14 +27,14 @@ SECTION_2024 = re.compile(
     r"(?P<distribution>.*?)^\s*Ogółem wartość\s*:\s*(?P<distribution_total>[^\n]+)"
 )
 VARIABLE_NAMES = (
-    "energia elektryczna czynna", "składnik zmienny stawki sieciowej",
+    "energia elektryczna czynna", "energia czynna", "składnik zmienny stawki sieciowej",
     "stawka jakościowa", "opłata oze", "opłata kogeneracyjna",
 )
 FIXED_NAMES = ("opłata mocowa", "stawka opłaty abonamentowej", "składnik stały stawki sieciowej",
-               "stawka opłaty przejściowej")
+               "stawka opłaty przejściowej", "opłata handlowa", "opłata abonamentowa")
 LEGACY_VARIABLE_NAMES = ("energia elektryczna czynna", "opłata dystr. zm.", "opłata oze", "opłata kogeneracyjna")
 LEGACY_FIXED_NAMES = ("opłata dystrybucyjna stała", "opłata przejściowa", "opłata mocowa", "opłata abonamentowa")
-TARIFF_NAMES = {"całodobowa", "dzienna", "nocna", "szczytowa", "pozaszczytowa"}
+TARIFF_NAMES = {"całodobowa", "dzienna", "nocna", "szczytowa", "pozaszczytowa", "szczyt", "pozaszczyt"}
 PAGE_BREAK = "\n\f\n"
 LEGACY_SECTION = re.compile(
     r"(?ims)^\s*Sprzedaż energii\s*$\s*(?P<sales>.*?)"
@@ -104,10 +104,10 @@ def parse_section(text: str, section: str, row_pattern=ROW) -> tuple[Decimal, De
         amount = parse_amount(match["gross"])
         variable_match = matches_charge(name, VARIABLE_NAMES)
         fixed_match = matches_charge(name, FIXED_NAMES)
-        if unit == "kwh" and (variable_match or (previous_variable and name == "całodobowa")):
+        if unit == "kwh" and (variable_match or (previous_variable and name in TARIFF_NAMES)):
             variable += amount
             previous_variable = True
-        elif section == "distribution" and fixed_match and unit == "mc":
+        elif fixed_match and unit == "mc":
             fixed += amount
             previous_variable = False
         else:

@@ -61,6 +61,30 @@ class InspectInvoiceTests(unittest.TestCase):
         self.assertEqual(parse_section(text, "distribution"), (Decimal("0"), Decimal("3.69")))
         self.assertIsNone(parse_section(text.split("\n")[1], "distribution"))
 
+    def test_extract_two_zone_invoice_with_fixed_sales_charge(self):
+        text = "\n".join([
+            "Sprzedaż energii elektrycznej",
+            "Nazwa Ilość Jednostka Cena netto Wartość netto VAT Kwota VAT Wartość brutto",
+            "Energia czynna szczytowa 100 kWh 0,60000 60,00 23 13,80 73,80",
+            "pozaszczytowa 200 kWh 0,40000 80,00 23 18,40 98,40",
+            "Opłata handlowa 1 mc 10,00000 10,00 23 2,30 12,30",
+            "Razem za sprzedaż energii 150,00 34,50 184,50",
+            "Dystrybucja energii elektrycznej",
+            "Nazwa Ilość Jednostka Cena netto Wartość netto VAT Kwota VAT Wartość brutto",
+            "Składnik zmienny stawki sieciowej szczytowa 100 kWh 0,30000 30,00 23 6,90 36,90",
+            "pozaszczytowa 200 kWh 0,10000 20,00 23 4,60 24,60",
+            "Opłata kogeneracyjna szczyt 100 kWh 0,01000 1,00 23 0,23 1,23",
+            "pozaszczyt 200 kWh 0,01000 2,00 23 0,46 2,46",
+            "Opłata mocowa 1 mc 20,00000 20,00 23 4,60 24,60",
+            "Razem za dystrybucję energii 73,00 16,79 89,79", "",
+        ])
+        costs = extract_costs(text, Decimal("274.29"))
+        self.assertIsNotNone(costs)
+        assert costs is not None
+        self.assertEqual((costs.fixed, costs.variable, costs.sales, costs.distribution),
+                         tuple(map(Decimal, ("36.90", "237.39", "184.50", "89.79"))))
+        self.assertIsNone(extract_costs(text.replace("Opłata handlowa", "Opłata nieznana"), Decimal("274.29")))
+
     def test_legacy_reading_types_include_estimated_and_customer_reads(self):
         text = "\n".join(["Energia elektryczna czynna", "całodobowa", "1(S)", "2(O)", "0,30360", "0,30"])
         self.assertEqual(parse_legacy_section(text, "sales"), (Decimal("0"), Decimal("0.30")))
