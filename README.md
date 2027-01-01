@@ -81,7 +81,7 @@ Każdy płatnik i każdy punkt poboru to osobne urządzenie w Home Assistant. Se
 | --- | --- |
 | Numer punktu poboru | Numer PPE |
 | Adres, medium, taryfa, moc umowna, numer licznika ⚪ | Dane punktu poboru |
-| Ostatnia faktura | Kwota brutto; pozostałe dane faktury są w atrybutach |
+| Ostatnia faktura | Kwota brutto, u prosumenta przed odjęciem depozytu; pozostałe dane faktury są w atrybutach |
 | Data ostatniej faktury | Data wystawienia |
 | Zużycie na ostatniej fakturze | Zużycie w kWh |
 | Początek, koniec i liczba dni okresu faktury | Okres rozliczeniowy odczytany z PDF |
@@ -89,6 +89,7 @@ Każdy płatnik i każdy punkt poboru to osobne urządzenie w Home Assistant. Se
 | Sprzedaż i dystrybucja | Podział kwoty na energię i jej dostarczenie |
 | Średnia cena zmienna energii | Część zmienna na 1 kWh |
 | Numer, status, typ, termin płatności, kwota netto, sposób rozliczenia VAT ⚪ | Szczegóły ostatniej faktury |
+| Do zapłaty po depozycie, zużyty depozyt, energia oddana ⚪ | Rozliczenie prosumenta (net-billing) z faktury |
 | Ostatnia korekta: kwota, data, numer i numer korygowanej faktury ⚪ | Najnowsza faktura korygująca |
 
 ## Historia faktur

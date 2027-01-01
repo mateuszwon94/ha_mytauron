@@ -215,6 +215,33 @@ def extract_costs(text: str, gross_total: Decimal) -> CostBreakdown | None:
     return next(iter(candidates)) if candidates is not None and len(candidates) == 1 else None
 
 
+@dataclass(frozen=True)
+class ProsumerSummary:
+    """Net-billing settlement from the first page of an invoice."""
+
+    gross: Decimal
+    to_pay: Decimal
+    deposit_used: Decimal
+    imported: Decimal | None
+    exported: Decimal | None
+
+
+def extract_prosumer(text: str) -> ProsumerSummary | None:
+    """Return the settlement of a prosumer invoice, or None unless its amounts add up."""
+    def single(pattern):
+        found = {parse_amount(value) for value in re.findall(rf"(?im)^\s*{pattern}\s*$", text)}
+        return next(iter(found)) if len(found) == 1 else None
+
+    energy = r"\s+(\d+(?:[ \u00a0]\d{3})*(?:,\d+)?)\s*kWh"
+    gross = single(rf"3\. Wynik rozliczenia \(1\+2\)\s+({AMOUNT})\s*zł")
+    deposit = single(rf"\d\. Rozliczenie depozytu (?:Nota nr \S+\s+)?\([\d+]+\)\s+({AMOUNT})\s*zł")
+    to_pay = single(rf"Wartość za energię elektryczną i usługi dystrybucji Do zapłaty\s+({AMOUNT})\s*zł")
+    if gross is None or deposit is None or to_pay is None or gross - deposit != to_pay:
+        return None
+    return ProsumerSummary(gross, to_pay, deposit, single("Pobrano z sieci" + energy),
+                           single("Wprowadzono do sieci" + energy))
+
+
 def average_price(costs: CostBreakdown | None, consumption: Decimal | None) -> Decimal | None:
     if costs is None or consumption is None or consumption <= 0:
         return None

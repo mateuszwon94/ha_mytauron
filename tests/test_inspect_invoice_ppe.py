@@ -13,7 +13,9 @@ from requests import ConnectionError as RequestsConnectionError
 from tauron_api import AuthenticationError, TauronClient
 
 from scripts import inspect_invoice_ppe, summarize_invoices
-from scripts.invoice_costs import PAGE_BREAK, average_price, extract_costs, parse_legacy_section, parse_section
+from scripts.invoice_costs import (
+    PAGE_BREAK, ProsumerSummary, average_price, extract_costs, extract_prosumer, parse_legacy_section, parse_section,
+)
 from scripts.inspect_invoice_ppe import date_range_count, matching_points
 from scripts.show_invoice import extract_date_ranges
 from scripts.summarize_invoices import invoice_days, invoice_documents, nonnegative_int
@@ -84,6 +86,21 @@ class InspectInvoiceTests(unittest.TestCase):
         self.assertEqual((costs.fixed, costs.variable, costs.sales, costs.distribution),
                          tuple(map(Decimal, ("36.90", "237.39", "184.50", "89.79"))))
         self.assertIsNone(extract_costs(text.replace("Opłata handlowa", "Opłata nieznana"), Decimal("274.29")))
+
+    def test_extract_prosumer_settlement_only_when_amounts_add_up(self):
+        text = "\n".join([
+            "Pobrano z sieci 1 300 kWh", "Wprowadzono do sieci 50 kWh",
+            "3. Wynik rozliczenia (1+2) 1 274,29 zł",
+            "4. Rozliczenie depozytu Nota nr ND/1/26 (4) 200,00 zł",
+            "Wartość za energię elektryczną i usługi dystrybucji Do zapłaty 1 074,29 zł",
+        ])
+        self.assertEqual(extract_prosumer(text), ProsumerSummary(
+            *map(Decimal, ("1274.29", "1074.29", "200.00", "1300", "50"))))
+        self.assertIsNone(extract_prosumer(text.replace("200,00", "200,01")))
+        self.assertIsNone(extract_prosumer(text.replace("3. Wynik", "3. Inny wynik")))
+        without_energy = extract_prosumer(text.replace("kWh", ""))
+        assert without_energy is not None
+        self.assertIsNone(without_energy.exported)
 
     def test_legacy_reading_types_include_estimated_and_customer_reads(self):
         text = "\n".join(["Energia elektryczna czynna", "całodobowa", "1(S)", "2(O)", "0,30360", "0,30"])

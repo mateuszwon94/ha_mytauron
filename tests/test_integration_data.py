@@ -2,6 +2,7 @@
 
 from datetime import date
 from decimal import Decimal
+import json
 import subprocess
 import sys
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from unittest.mock import Mock, patch
 from tauron_api import AuthenticationError, ParseError, TauronError
 
 from custom_components.tauron.data import TauronDataClient, explicitly_empty_invoices
-from custom_components.tauron.invoice_costs import CostBreakdown
+from custom_components.tauron.invoice_costs import CostBreakdown, ProsumerSummary
 from custom_components.tauron.sensor_data import payer_values
 
 
@@ -56,8 +57,22 @@ class TauronDataTests(unittest.TestCase):
         self.assertIn(self.points[0].number, restored.fetch()["123"].point_invoices)
         self.client.download_document.assert_called_once()
 
+    def test_prosumer_settlement_is_used_for_costs_and_cached(self):
+        settlement = ProsumerSummary(Decimal("30"), Decimal("10"), Decimal("20"), Decimal("40"), None)
+        costs = CostBreakdown(Decimal("10"), Decimal("20"), Decimal("15"), Decimal("15"))
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        collector = TauronDataClient(self.client)
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_prosumer", return_value=settlement), \
+             patch("custom_components.tauron.data.extract_costs", return_value=costs) as extract:
+            collector.fetch()
+        self.assertEqual(extract.call_args.args[1], Decimal("30"))
+        restored = TauronDataClient(self.client, json.loads(json.dumps(collector.cache))).fetch()["123"]
+        self.assertEqual(restored.point_invoices[self.points[0].number].analysis.prosumer, settlement)
+        self.client.download_document.assert_called_once()
+
     def test_incomplete_cached_costs_are_recomputed(self):
-        key = "1:123:1:a:10"
+        key = "2:123:1:a:10"
         cache = {key: {"point_numbers": sorted(point.number for point in self.points),
                        "matches": [self.points[0].number], "period_start": None,
                        "period_end": None, "costs": None}}
@@ -83,7 +98,7 @@ class TauronDataTests(unittest.TestCase):
         self.client.download_document.assert_called_once()
 
     def test_expired_incomplete_costs_are_recomputed(self):
-        key = "1:123:1:a:10"
+        key = "2:123:1:a:10"
         cache = {key: {"point_numbers": sorted(point.number for point in self.points),
                        "matches": [self.points[0].number], "period_start": None,
                        "period_end": None, "costs": None,
@@ -242,7 +257,7 @@ class TauronDataTests(unittest.TestCase):
         self.assertEqual(result.point_invoices, {})
 
     def test_corrupt_cached_analysis_is_reloaded(self):
-        key = "1:123:1:a:10"
+        key = "2:123:1:a:10"
         collector = TauronDataClient(self.client, {key: {"point_numbers": sorted(p.number for p in self.points)}})
         page = SimpleNamespace(extract_text=lambda: "590123456789012345")
         with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):

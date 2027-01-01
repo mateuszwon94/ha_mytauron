@@ -12,13 +12,13 @@ from tauron_api.client import EP_INVOICE_LIST, PAGE_INVOICES
 
 from ._vendor.pypdf import PdfReader
 from ._vendor.pypdf.errors import PyPdfError
-from .invoice_costs import CostBreakdown, extract_costs, extract_pdf_text
+from .invoice_costs import CostBreakdown, ProsumerSummary, extract_costs, extract_pdf_text, extract_prosumer
 from .invoice_helpers import billing_period, match_corrected_invoice, match_usage_points
 
 _LOGGER = logging.getLogger(__name__)
 ARCHIVE_PAGE_SIZE = 20
 HISTORY_ATTEMPTS = 3
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 FAILED_COST_RETRY_INTERVAL = timedelta(days=1)
 
 
@@ -51,6 +51,7 @@ class InvoiceAnalysis:
     period_start: date | None
     period_end: date | None
     costs: CostBreakdown | None
+    prosumer: ProsumerSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,9 @@ class TauronDataClient:
                         date.fromisoformat(cached["period_start"]) if cached["period_start"] else None,
                         date.fromisoformat(cached["period_end"]) if cached["period_end"] else None,
                         costs,
+                        ProsumerSummary(**{name: Decimal(value) if value is not None else None
+                                           for name, value in cached["prosumer"].items()})
+                        if cached.get("prosumer") else None,
                     )
             except (AttributeError, KeyError, TypeError, ValueError):
                 self.cache.pop(key, None)
@@ -151,14 +155,15 @@ class TauronDataClient:
                 return None
             matches = match_usage_points(text, point_numbers)
             period = billing_period(text)
-            costs = extract_costs(text, document.amount_gross)
+            prosumer = extract_prosumer(text)
+            costs = extract_costs(text, prosumer.gross if prosumer else document.amount_gross)
         except AuthenticationError:
             raise
         except (TauronError, RequestException, PyPdfError, OSError, ValueError):
             _LOGGER.warning("Unable to analyze an invoice PDF; will retry on the next update")
             return None
         analysis = InvoiceAnalysis(frozenset(matches), period[0] if period else None,
-                                   period[1] if period else None, costs)
+                                   period[1] if period else None, costs, prosumer)
         self.cache[key] = {
             "point_numbers": sorted(point_numbers), "matches": sorted(matches),
             "period_start": analysis.period_start.isoformat() if analysis.period_start else None,
@@ -168,6 +173,8 @@ class TauronDataClient:
                 "distribution": str(costs.distribution), "estimated_vat": costs.estimated_vat,
             } if costs else None,
             "costs_checked_at": datetime.now(timezone.utc).isoformat() if costs is None else None,
+            "prosumer": {name: str(value) if value is not None else None
+                         for name, value in vars(prosumer).items()} if prosumer else None,
         }
         return analysis
 
