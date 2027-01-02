@@ -11,8 +11,19 @@ from tauron_api import AuthenticationError, TauronClient, TauronError
 from homeassistant import config_entries
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.helpers import selector
+from homeassistant.util import dt as dt_util
 
-from .const import CONF_IMPORT_HISTORY, CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS, DOMAIN, session_path
+from . import pdf_archive
+from .const import (
+    CONF_IMPORT_HISTORY,
+    CONF_PDF_FOLDER,
+    CONF_PDF_SINCE,
+    CONF_SAVE_PDF,
+    CONF_UPDATE_INTERVAL_HOURS,
+    DEFAULT_UPDATE_INTERVAL_HOURS,
+    DOMAIN,
+    session_path,
+)
 
 SCHEMA = vol.Schema({
     vol.Required(CONF_USERNAME): str,
@@ -153,10 +164,14 @@ class TauronOptionsFlow(config_entries.OptionsFlowWithReload):
         if user_input is not None:
             value = user_input[CONF_UPDATE_INTERVAL_HOURS]
             if valid_interval(value):
-                return self.async_create_entry(data={
+                self._options = {
                     **self.config_entry.options, CONF_UPDATE_INTERVAL_HOURS: int(value),
                     CONF_IMPORT_HISTORY: user_input.get(CONF_IMPORT_HISTORY, False),
-                })
+                    CONF_SAVE_PDF: user_input.get(CONF_SAVE_PDF, False),
+                }
+                if self._options[CONF_SAVE_PDF]:
+                    return await self.async_step_pdf()
+                return self.async_create_entry(data=self._options)
             errors["base"] = "invalid_interval"
         current = self.config_entry.options.get(CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS)
         schema = vol.Schema({
@@ -166,5 +181,29 @@ class TauronOptionsFlow(config_entries.OptionsFlowWithReload):
             ),
             vol.Required(CONF_IMPORT_HISTORY,
                          default=(user_input or self.config_entry.options).get(CONF_IMPORT_HISTORY, False)): bool,
+            vol.Required(CONF_SAVE_PDF,
+                         default=(user_input or self.config_entry.options).get(CONF_SAVE_PDF, False)): bool,
         })
         return self.async_show_form(step_id="init", data_schema=schema, errors=errors)
+
+    async def async_step_pdf(self, user_input=None):
+        """Choose the folder for invoice PDFs; shown only when saving is on."""
+        errors = {}
+        if user_input is not None:
+            folder = user_input[CONF_PDF_FOLDER].strip().rstrip("/")
+            if not await self.hass.async_add_executor_job(pdf_archive.is_allowed, self.hass, folder):
+                errors[CONF_PDF_FOLDER] = "folder_not_allowed"
+            elif error := await self.hass.async_add_executor_job(pdf_archive.prepare_folder, folder):
+                errors[CONF_PDF_FOLDER] = error
+            else:
+                return self.async_create_entry(data={**self._options, **user_input, CONF_PDF_FOLDER: folder})
+        folders = await self.hass.async_add_executor_job(
+            lambda: pdf_archive.list_folders(pdf_archive.folder_roots(self.hass)))
+        schema = vol.Schema({
+            vol.Required(CONF_PDF_FOLDER): selector.SelectSelector(selector.SelectSelectorConfig(
+                options=folders, custom_value=True, mode=selector.SelectSelectorMode.DROPDOWN)),
+            vol.Required(CONF_PDF_SINCE): selector.DateSelector(),
+        })
+        suggested = {CONF_PDF_SINCE: dt_util.now().date().isoformat(), **self._options, **(user_input or {})}
+        return self.async_show_form(step_id="pdf", errors=errors, last_step=True,
+                                    data_schema=self.add_suggested_values_to_schema(schema, suggested))

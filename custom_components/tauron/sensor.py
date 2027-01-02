@@ -53,6 +53,8 @@ INVOICE_SENSORS = (
     SensorSpec("invoice_variable", "money"), SensorSpec("invoice_sales", "money"),
     SensorSpec("invoice_distribution", "money"), SensorSpec("invoice_average_price", "price"),
     SensorSpec("invoice_vat_method", enabled=False),
+    SensorSpec("invoice_to_pay", "money", False), SensorSpec("invoice_deposit_used", "money", False),
+    SensorSpec("invoice_exported", "energy", False),
 )
 CORRECTION_SENSORS = (
     SensorSpec("correction", "money", False), SensorSpec("correction_issue_date", "date", False),
@@ -140,7 +142,7 @@ class TauronSensor(CoordinatorEntity, SensorEntity):
         elif spec.kind == "energy":
             self._attr_device_class = SensorDeviceClass.ENERGY
             self._attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
-            if spec.key == "invoice_consumption":
+            if spec.key in ("invoice_consumption", "invoice_exported"):
                 self._attr_suggested_display_precision = 0
         elif spec.kind == "days":
             self._attr_device_class = SensorDeviceClass.DURATION

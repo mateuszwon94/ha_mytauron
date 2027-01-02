@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import unittest
 
 from custom_components.tauron.data import InvoiceAnalysis, InvoiceData, PayerData
-from custom_components.tauron.invoice_costs import CostBreakdown
-from custom_components.tauron.sensor_data import payer_values, point_values
+from custom_components.tauron.invoice_costs import CostBreakdown, ProsumerSummary
+from custom_components.tauron.sensor_data import invoice_values, payer_values, point_values
 
 
 class SensorDataTests(unittest.TestCase):
@@ -35,6 +35,15 @@ class SensorDataTests(unittest.TestCase):
         self.assertEqual(point_result["invoice_average_price"], Decimal("1.0000"))
         self.assertEqual(point_result["invoice_vat_method"], "estimated")
         self.assertEqual(point_result["point_tariff"], "G11")
+
+    def test_prosumer_invoice_shows_the_amount_before_the_deposit(self):
+        document = SimpleNamespace(amount_gross=Decimal("10"), number="FV/1", issue_date=None, due_date=None,
+                                   status="", doc_type="FV", amount_net=None, consumption_kwh=None)
+        settlement = ProsumerSummary(Decimal("30"), Decimal("10"), Decimal("20"), Decimal("40"), Decimal("5"))
+        values = invoice_values(InvoiceData(document, InvoiceAnalysis(frozenset(), None, None, None, settlement)))
+        self.assertEqual((values["invoice"], values["invoice_to_pay"], values["invoice_deposit_used"]),
+                         (Decimal("30"), Decimal("10"), Decimal("20")))
+        self.assertEqual((values["invoice_consumption"], values["invoice_exported"]), (Decimal("40"), Decimal("5")))
 
     def test_missing_invoice_does_not_invent_zero_values(self):
         payer = SimpleNamespace(next_payment_amount=None, next_payment_due=None)

@@ -12,17 +12,24 @@ def invoice_values(invoice) -> dict:
     document = invoice.document
     analysis = invoice.analysis
     costs = analysis.costs if analysis else None
+    prosumer = analysis.prosumer if analysis else None
+    consumption = document.consumption_kwh
+    if consumption is None and prosumer:
+        consumption = prosumer.imported
     start = analysis.period_start if analysis else None
     end = analysis.period_end if analysis else None
     return {
-        "invoice": document.amount_gross,
+        "invoice": prosumer.gross if prosumer else document.amount_gross,
+        "invoice_to_pay": prosumer.to_pay if prosumer else None,
+        "invoice_deposit_used": prosumer.deposit_used if prosumer else None,
+        "invoice_exported": prosumer.exported if prosumer else None,
         "invoice_number": document.number,
         "invoice_issue_date": document.issue_date,
         "invoice_due_date": document.due_date,
         "invoice_status": document.status,
         "invoice_type": document.doc_type,
         "invoice_amount_net": document.amount_net,
-        "invoice_consumption": document.consumption_kwh,
+        "invoice_consumption": consumption,
         "invoice_period_start": start,
         "invoice_period_end": end,
         "invoice_period_days": (end - start).days + 1 if start and end else None,
@@ -30,7 +37,7 @@ def invoice_values(invoice) -> dict:
         "invoice_variable": costs.variable if costs else None,
         "invoice_sales": costs.sales if costs else None,
         "invoice_distribution": costs.distribution if costs else None,
-        "invoice_average_price": average_price(costs, document.consumption_kwh),
+        "invoice_average_price": average_price(costs, consumption),
         "invoice_vat_method": ("estimated" if costs.estimated_vat else "direct") if costs else None,
     }
 

@@ -13,7 +13,9 @@ from requests import ConnectionError as RequestsConnectionError
 from tauron_api import AuthenticationError, TauronClient
 
 from scripts import inspect_invoice_ppe, summarize_invoices
-from scripts.invoice_costs import PAGE_BREAK, average_price, extract_costs, parse_legacy_section, parse_section
+from scripts.invoice_costs import (
+    PAGE_BREAK, ProsumerSummary, average_price, extract_costs, extract_prosumer, parse_legacy_section, parse_section,
+)
 from scripts.inspect_invoice_ppe import date_range_count, matching_points
 from scripts.show_invoice import extract_date_ranges
 from scripts.summarize_invoices import invoice_days, invoice_documents, nonnegative_int
@@ -60,6 +62,45 @@ class InspectInvoiceTests(unittest.TestCase):
                 "całodobowa 1 kWh 0,00730 2,00 23 0,46 2,46")
         self.assertEqual(parse_section(text, "distribution"), (Decimal("0"), Decimal("3.69")))
         self.assertIsNone(parse_section(text.split("\n")[1], "distribution"))
+
+    def test_extract_two_zone_invoice_with_fixed_sales_charge(self):
+        text = "\n".join([
+            "Sprzedaż energii elektrycznej",
+            "Nazwa Ilość Jednostka Cena netto Wartość netto VAT Kwota VAT Wartość brutto",
+            "Energia czynna szczytowa 100 kWh 0,60000 60,00 23 13,80 73,80",
+            "pozaszczytowa 200 kWh 0,40000 80,00 23 18,40 98,40",
+            "Opłata handlowa 1 mc 10,00000 10,00 23 2,30 12,30",
+            "Razem za sprzedaż energii 150,00 34,50 184,50",
+            "Dystrybucja energii elektrycznej",
+            "Nazwa Ilość Jednostka Cena netto Wartość netto VAT Kwota VAT Wartość brutto",
+            "Składnik zmienny stawki sieciowej szczytowa 100 kWh 0,30000 30,00 23 6,90 36,90",
+            "pozaszczytowa 200 kWh 0,10000 20,00 23 4,60 24,60",
+            "Opłata kogeneracyjna szczyt 100 kWh 0,01000 1,00 23 0,23 1,23",
+            "pozaszczyt 200 kWh 0,01000 2,00 23 0,46 2,46",
+            "Opłata mocowa 1 mc 20,00000 20,00 23 4,60 24,60",
+            "Razem za dystrybucję energii 73,00 16,79 89,79", "",
+        ])
+        costs = extract_costs(text, Decimal("274.29"))
+        self.assertIsNotNone(costs)
+        assert costs is not None
+        self.assertEqual((costs.fixed, costs.variable, costs.sales, costs.distribution),
+                         tuple(map(Decimal, ("36.90", "237.39", "184.50", "89.79"))))
+        self.assertIsNone(extract_costs(text.replace("Opłata handlowa", "Opłata nieznana"), Decimal("274.29")))
+
+    def test_extract_prosumer_settlement_only_when_amounts_add_up(self):
+        text = "\n".join([
+            "Pobrano z sieci 1 300 kWh", "Wprowadzono do sieci 50 kWh",
+            "3. Wynik rozliczenia (1+2) 1 274,29 zł",
+            "4. Rozliczenie depozytu Nota nr ND/1/26 (4) 200,00 zł",
+            "Wartość za energię elektryczną i usługi dystrybucji Do zapłaty 1 074,29 zł",
+        ])
+        self.assertEqual(extract_prosumer(text), ProsumerSummary(
+            *map(Decimal, ("1274.29", "1074.29", "200.00", "1300", "50"))))
+        self.assertIsNone(extract_prosumer(text.replace("200,00", "200,01")))
+        self.assertIsNone(extract_prosumer(text.replace("3. Wynik", "3. Inny wynik")))
+        without_energy = extract_prosumer(text.replace("kWh", ""))
+        assert without_energy is not None
+        self.assertIsNone(without_energy.exported)
 
     def test_legacy_reading_types_include_estimated_and_customer_reads(self):
         text = "\n".join(["Energia elektryczna czynna", "całodobowa", "1(S)", "2(O)", "0,30360", "0,30"])

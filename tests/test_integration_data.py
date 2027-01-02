@@ -2,16 +2,21 @@
 
 from datetime import date
 from decimal import Decimal
+import json
+from pathlib import Path
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from tauron_api import AuthenticationError, ParseError, TauronError
+from tauron_api.models import OpenInvoice
 
+from custom_components.tauron import pdf_archive
 from custom_components.tauron.data import TauronDataClient, explicitly_empty_invoices
-from custom_components.tauron.invoice_costs import CostBreakdown
+from custom_components.tauron.invoice_costs import CostBreakdown, ProsumerSummary
 from custom_components.tauron.sensor_data import payer_values
 
 
@@ -56,8 +61,22 @@ class TauronDataTests(unittest.TestCase):
         self.assertIn(self.points[0].number, restored.fetch()["123"].point_invoices)
         self.client.download_document.assert_called_once()
 
+    def test_prosumer_settlement_is_used_for_costs_and_cached(self):
+        settlement = ProsumerSummary(Decimal("30"), Decimal("10"), Decimal("20"), Decimal("40"), None)
+        costs = CostBreakdown(Decimal("10"), Decimal("20"), Decimal("15"), Decimal("15"))
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        collector = TauronDataClient(self.client)
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])), \
+             patch("custom_components.tauron.data.extract_prosumer", return_value=settlement), \
+             patch("custom_components.tauron.data.extract_costs", return_value=costs) as extract:
+            collector.fetch()
+        self.assertEqual(extract.call_args.args[1], Decimal("30"))
+        restored = TauronDataClient(self.client, json.loads(json.dumps(collector.cache))).fetch()["123"]
+        self.assertEqual(restored.point_invoices[self.points[0].number].analysis.prosumer, settlement)
+        self.client.download_document.assert_called_once()
+
     def test_incomplete_cached_costs_are_recomputed(self):
-        key = "1:123:1:a:10"
+        key = "2:123:1:a:10"
         cache = {key: {"point_numbers": sorted(point.number for point in self.points),
                        "matches": [self.points[0].number], "period_start": None,
                        "period_end": None, "costs": None}}
@@ -83,7 +102,7 @@ class TauronDataTests(unittest.TestCase):
         self.client.download_document.assert_called_once()
 
     def test_expired_incomplete_costs_are_recomputed(self):
-        key = "1:123:1:a:10"
+        key = "2:123:1:a:10"
         cache = {key: {"point_numbers": sorted(point.number for point in self.points),
                        "matches": [self.points[0].number], "period_start": None,
                        "period_end": None, "costs": None,
@@ -134,6 +153,87 @@ class TauronDataTests(unittest.TestCase):
             self.assertTrue(explicitly_empty_invoices(client, payer))
             response["ResultHtml"] = response["ResultHtml"].replace("Brak faktur", "Błąd serwera")
             self.assertFalse(explicitly_empty_invoices(client, payer))
+
+    def open_invoice(self, number, day, **kwargs):
+        return OpenInvoice(**{"number": number, "type": "Faktura", "issue_date": date(2026, 2, day), "info": None,
+                              "due_date": None, "amount_to_pay": Decimal("7"), "charge_id": None,
+                              "document_url": "/new", **kwargs})
+
+    def test_open_invoice_missing_from_the_archive_is_the_latest_one(self):
+        self.document.issue_date = date(2026, 2, 5)
+        self.client.get_usage_points.return_value = self.points[:1]
+        self.client.get_open_invoices.return_value = [
+            self.open_invoice("OLD", 1), self.open_invoice(" FV/1 ", 5), self.open_invoice("NOTE", 9, type="Nota"),
+            self.open_invoice("FK/1", 9, type="Faktura korekta"), self.open_invoice("NO PDF", 9, document_url=None),
+            self.open_invoice("FV/2", 8),
+        ]
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345")
+        collector = TauronDataClient(self.client)
+        with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            latest = collector.fetch()["123"].point_invoices[self.points[0].number].document
+            self.assertEqual((latest.number, latest.url, latest.amount_gross), ("FV/2", "/new", Decimal("7")))
+            history = collector.fetch_history().points[("123", self.points[0].number)]
+        self.assertEqual([item.document.number for item in history.invoices], ["FV/1", "FV/2"])
+
+    def test_pdfs_are_saved_once_since_the_chosen_date(self):
+        def invoice(number, day, **kwargs):
+            return SimpleNamespace(**{**vars(self.document), "number": number, "issue_date": date(2026, 2, day),
+                                      **kwargs})
+
+        self.client.iter_documents.side_effect = lambda *args, **kwargs: iter(
+            [self.correction("FK/1", issue_date=date(2026, 2, 9))] if kwargs["kind"] == "correction"
+            else [invoice("FV/3", 8), invoice("FV/2", 5), invoice("FV/1", 1)])
+        page = SimpleNamespace(extract_text=lambda: "PPE 590123456789012345 01.01.2026 - 31.01.2026")
+        with TemporaryDirectory() as directory, \
+             patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):
+            folder = Path(directory)
+            (folder / "my name FV_2.pdf").touch()
+            collector = TauronDataClient(self.client, None, directory, date(2026, 2, 5))
+            collector.fetch()
+            self.assertEqual(sorted(path.name for path in folder.iterdir()),
+                             ["2026-01 Tauron FV_3.pdf", "2026-02 Tauron korekta FK_1.pdf", "my name FV_2.pdf"])
+            self.assertEqual((folder / "2026-01 Tauron FV_3.pdf").read_bytes(), b"%PDF fake")
+            downloads = self.client.download_document.call_count
+            collector.fetch()
+            self.assertEqual(self.client.download_document.call_count, downloads)
+
+    def test_one_failed_download_does_not_stop_the_others(self):
+        self.documents = [SimpleNamespace(**{**vars(self.document), "number": number, "issue_date": date(2026, 2, 5)})
+                          for number in ("FV/2", "FV/1")]
+        pdf = self.client.download_document.return_value
+
+        def download(document):
+            if document.number == "FV/2":
+                raise TauronError("no image")
+            return pdf
+
+        self.client.download_document.side_effect = download
+        with TemporaryDirectory() as directory:
+            TauronDataClient(self.client, None, directory).fetch()
+            self.assertEqual([path.name for path in Path(directory).iterdir()], ["2026-02 Tauron FV_1.pdf"])
+
+    def test_read_only_pdf_folder_is_unavailable(self):
+        self.document.issue_date = date(2026, 2, 5)
+        with TemporaryDirectory() as directory, \
+             patch("custom_components.tauron.pdf_archive.TemporaryFile", side_effect=OSError("read-only")):
+            collector = TauronDataClient(self.client, None, directory)
+            self.assertIn("123", collector.fetch())
+            self.assertFalse(collector.pdf_folder_available)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_share_lost_while_writing_does_not_raise(self):
+        with TemporaryDirectory() as directory, patch.object(Path, "write_bytes", side_effect=OSError("lost")), \
+             patch.object(Path, "unlink", side_effect=OSError("lost")):
+            self.assertFalse(pdf_archive.save(Path(directory), "Tauron.pdf", b"%PDF fake"))
+
+    def test_missing_pdf_folder_keeps_the_data_and_is_not_created(self):
+        with TemporaryDirectory() as directory:
+            folder = Path(directory) / "nas"
+            collector = TauronDataClient(self.client, None, str(folder))
+            self.document.issue_date = date(2026, 2, 5)
+            self.assertIn("123", collector.fetch())
+            self.assertFalse(collector.pdf_folder_available)
+            self.assertFalse(folder.exists())
 
     def correction(self, number, **kwargs):
         return SimpleNamespace(**{"id": number, "number": number, "sod_id": "c", "amount_gross": Decimal("-5"),
@@ -242,7 +342,7 @@ class TauronDataTests(unittest.TestCase):
         self.assertEqual(result.point_invoices, {})
 
     def test_corrupt_cached_analysis_is_reloaded(self):
-        key = "1:123:1:a:10"
+        key = "2:123:1:a:10"
         collector = TauronDataClient(self.client, {key: {"point_numbers": sorted(p.number for p in self.points)}})
         page = SimpleNamespace(extract_text=lambda: "590123456789012345")
         with patch("custom_components.tauron.data.PdfReader", return_value=SimpleNamespace(pages=[page])):

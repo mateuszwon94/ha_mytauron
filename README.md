@@ -81,7 +81,7 @@ Każdy płatnik i każdy punkt poboru to osobne urządzenie w Home Assistant. Se
 | --- | --- |
 | Numer punktu poboru | Numer PPE |
 | Adres, medium, taryfa, moc umowna, numer licznika ⚪ | Dane punktu poboru |
-| Ostatnia faktura | Kwota brutto; pozostałe dane faktury są w atrybutach |
+| Ostatnia faktura | Kwota brutto, u prosumenta przed odjęciem depozytu; pozostałe dane faktury są w atrybutach |
 | Data ostatniej faktury | Data wystawienia |
 | Zużycie na ostatniej fakturze | Zużycie w kWh |
 | Początek, koniec i liczba dni okresu faktury | Okres rozliczeniowy odczytany z PDF |
@@ -89,6 +89,7 @@ Każdy płatnik i każdy punkt poboru to osobne urządzenie w Home Assistant. Se
 | Sprzedaż i dystrybucja | Podział kwoty na energię i jej dostarczenie |
 | Średnia cena zmienna energii | Część zmienna na 1 kWh |
 | Numer, status, typ, termin płatności, kwota netto, sposób rozliczenia VAT ⚪ | Szczegóły ostatniej faktury |
+| Do zapłaty po depozycie, zużyty depozyt, energia oddana ⚪ | Rozliczenie prosumenta (net-billing) z faktury |
 | Ostatnia korekta: kwota, data, numer i numer korygowanej faktury ⚪ | Najnowsza faktura korygująca |
 
 ## Historia faktur
@@ -102,6 +103,15 @@ Integracja może pobrać wszystkie faktury z archiwum i uzupełnić nimi wykresy
 Import działa w tle, a przy kilkudziesięciu fakturach trwa zwykle kilka minut. Starsze dane zobaczysz w panelu **Historia** po wybraniu dłuższego okresu.
 
 Historię mają włączone sensory liczbowe punktu poboru: kwoty, zużycie, liczba dni, koszty, średnia cena i kwota korekty. Numery, statusy i daty jej nie mają, bo Home Assistant przechowuje długoterminowo tylko liczby. Faktury, której nie da się odczytać lub przypisać do jednego punktu, import nie uwzględnia.
+
+## Zapisywanie faktur PDF
+
+Integracja może zapisywać nowe faktury i korekty do wybranego folderu, na przykład na dysku sieciowym (NAS). Domyślnie jest to wyłączone.
+
+1. Dysk sieciowy dodaj w **Ustawienia** > **System** > **Pamięć masowa**, z zastosowaniem „Multimedia”. Pojawi się jako `/media/nazwa`.
+2. W opcjach integracji zaznacz **Zapisuj faktury PDF do folderu**, a w następnym kroku wybierz folder i datę, od której zapisywać faktury. Na dysku sieciowym użyj podfolderu, np. `/media/nazwa/prad`: gdy dysk się odłączy, podfolder zniknie i faktury nie trafią na dysk lokalny.
+
+Pliki mają nazwy takie jak `2026-01 Tauron E_AB_123456_0003_26.pdf`. Faktura, której numer jest już w nazwie dowolnego pliku PDF w folderze, jest pomijana. Gdy folder jest niedostępny, integracja pokazuje wpis w **Naprawach** i ponawia próbę przy następnym odświeżeniu, a sensory działają dalej.
 
 ## Przykład: przypomnienie o płatności
 
@@ -158,7 +168,7 @@ Nie. Korekty mają osobne sensory i nie są doliczane do ostatniej faktury ani j
 <details>
 <summary>Gdzie są przechowywane moje dane?</summary>
 
-W Twoim Home Assistant. Login i hasło są w konfiguracji integracji, a sesja i wyniki analizy faktur w katalogu `.storage`. Pliki PDF nie są zapisywane. Integracja łączy się bezpośrednio z portalem TAURON. Chroń kopie zapasowe Home Assistant, bo zawierają te dane.
+W Twoim Home Assistant. Login i hasło są w konfiguracji integracji, a sesja i wyniki analizy faktur w katalogu `.storage`. Pliki PDF nie są zapisywane, chyba że włączysz to w opcjach. Integracja łączy się bezpośrednio z portalem TAURON. Chroń kopie zapasowe Home Assistant, bo zawierają te dane.
 
 </details>
 

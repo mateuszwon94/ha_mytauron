@@ -27,14 +27,14 @@ SECTION_2024 = re.compile(
     r"(?P<distribution>.*?)^\s*Ogółem wartość\s*:\s*(?P<distribution_total>[^\n]+)"
 )
 VARIABLE_NAMES = (
-    "energia elektryczna czynna", "składnik zmienny stawki sieciowej",
+    "energia elektryczna czynna", "energia czynna", "składnik zmienny stawki sieciowej",
     "stawka jakościowa", "opłata oze", "opłata kogeneracyjna",
 )
 FIXED_NAMES = ("opłata mocowa", "stawka opłaty abonamentowej", "składnik stały stawki sieciowej",
-               "stawka opłaty przejściowej")
+               "stawka opłaty przejściowej", "opłata handlowa", "opłata abonamentowa")
 LEGACY_VARIABLE_NAMES = ("energia elektryczna czynna", "opłata dystr. zm.", "opłata oze", "opłata kogeneracyjna")
 LEGACY_FIXED_NAMES = ("opłata dystrybucyjna stała", "opłata przejściowa", "opłata mocowa", "opłata abonamentowa")
-TARIFF_NAMES = {"całodobowa", "dzienna", "nocna", "szczytowa", "pozaszczytowa"}
+TARIFF_NAMES = {"całodobowa", "dzienna", "nocna", "szczytowa", "pozaszczytowa", "szczyt", "pozaszczyt"}
 PAGE_BREAK = "\n\f\n"
 LEGACY_SECTION = re.compile(
     r"(?ims)^\s*Sprzedaż energii\s*$\s*(?P<sales>.*?)"
@@ -104,10 +104,10 @@ def parse_section(text: str, section: str, row_pattern=ROW) -> tuple[Decimal, De
         amount = parse_amount(match["gross"])
         variable_match = matches_charge(name, VARIABLE_NAMES)
         fixed_match = matches_charge(name, FIXED_NAMES)
-        if unit == "kwh" and (variable_match or (previous_variable and name == "całodobowa")):
+        if unit == "kwh" and (variable_match or (previous_variable and name in TARIFF_NAMES)):
             variable += amount
             previous_variable = True
-        elif section == "distribution" and fixed_match and unit == "mc":
+        elif fixed_match and unit == "mc":
             fixed += amount
             previous_variable = False
         else:
@@ -213,6 +213,33 @@ def extract_costs(text: str, gross_total: Decimal) -> CostBreakdown | None:
     if not candidates:
         candidates = extract_legacy_costs(text, gross_total)
     return next(iter(candidates)) if candidates is not None and len(candidates) == 1 else None
+
+
+@dataclass(frozen=True)
+class ProsumerSummary:
+    """Net-billing settlement from the first page of an invoice."""
+
+    gross: Decimal
+    to_pay: Decimal
+    deposit_used: Decimal
+    imported: Decimal | None
+    exported: Decimal | None
+
+
+def extract_prosumer(text: str) -> ProsumerSummary | None:
+    """Return the settlement of a prosumer invoice, or None unless its amounts add up."""
+    def single(pattern):
+        found = {parse_amount(value) for value in re.findall(rf"(?im)^\s*{pattern}\s*$", text)}
+        return next(iter(found)) if len(found) == 1 else None
+
+    energy = r"\s+(\d+(?:[ \u00a0]\d{3})*(?:,\d+)?)\s*kWh"
+    gross = single(rf"3\. Wynik rozliczenia \(1\+2\)\s+({AMOUNT})\s*zł")
+    deposit = single(rf"\d\. Rozliczenie depozytu (?:Nota nr \S+\s+)?\([\d+]+\)\s+({AMOUNT})\s*zł")
+    to_pay = single(rf"Wartość za energię elektryczną i usługi dystrybucji Do zapłaty\s+({AMOUNT})\s*zł")
+    if gross is None or deposit is None or to_pay is None or gross - deposit != to_pay:
+        return None
+    return ProsumerSummary(gross, to_pay, deposit, single("Pobrano z sieci" + energy),
+                           single("Wprowadzono do sieci" + energy))
 
 
 def average_price(costs: CostBreakdown | None, consumption: Decimal | None) -> Decimal | None:

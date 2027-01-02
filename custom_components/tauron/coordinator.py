@@ -1,7 +1,7 @@
 """Home Assistant coordinator for the synchronous Tauron SDK."""
 
 import asyncio
-from datetime import timedelta
+from datetime import date, timedelta
 import logging
 from pathlib import Path
 
@@ -10,10 +10,19 @@ from tauron_api import AuthenticationError, TauronClient, TauronError
 
 from homeassistant.const import CONF_PASSWORD, CONF_USERNAME
 from homeassistant.exceptions import ConfigEntryAuthFailed, HomeAssistantError
+from homeassistant.helpers import issue_registry as ir
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 
-from .const import CONF_UPDATE_INTERVAL_HOURS, DEFAULT_UPDATE_INTERVAL_HOURS, DOMAIN, session_path
+from .const import (
+    CONF_PDF_FOLDER,
+    CONF_PDF_SINCE,
+    CONF_SAVE_PDF,
+    CONF_UPDATE_INTERVAL_HOURS,
+    DEFAULT_UPDATE_INTERVAL_HOURS,
+    DOMAIN,
+    session_path,
+)
 from .data import TauronDataClient
 from .history import async_import_statistics_history
 
@@ -41,7 +50,10 @@ class TauronCoordinator(DataUpdateCoordinator):
         client = await self.hass.async_add_executor_job(
             lambda: TauronClient(username, self.entry.data[CONF_PASSWORD], session_file=path)
         )
-        self.collector = TauronDataClient(client, cache)
+        options = self.entry.options
+        folder = options.get(CONF_PDF_FOLDER) if options.get(CONF_SAVE_PDF) else None
+        since = options.get(CONF_PDF_SINCE)
+        self.collector = TauronDataClient(client, cache, folder, date.fromisoformat(since) if since else None)
 
     async def _async_wait_for_client(self):
         """Wait for a job that kept running in its thread after its caller was cancelled."""
@@ -65,7 +77,18 @@ class TauronCoordinator(DataUpdateCoordinator):
         except (TauronError, RequestException, OSError, ValueError) as error:
             raise UpdateFailed("Tauron data update failed") from error
         await self.store.async_save(self.collector.cache)
+        self._report_pdf_folder()
         return data
+
+    def _report_pdf_folder(self):
+        """Show a repair issue while the folder for invoices is unavailable."""
+        issue_id = f"pdf_folder_{self.entry.entry_id}"
+        if self.collector.pdf_folder and not self.collector.pdf_folder_available:
+            ir.async_create_issue(self.hass, DOMAIN, issue_id, is_fixable=False, severity=ir.IssueSeverity.WARNING,
+                                  translation_key="pdf_folder_unavailable",
+                                  translation_placeholders={"folder": self.collector.pdf_folder})
+        else:
+            ir.async_delete_issue(self.hass, DOMAIN, issue_id)
 
     async def async_import_history(self, force: bool = False) -> dict[str, int]:
         """Import all archived documents into the statistics of the invoice sensors."""

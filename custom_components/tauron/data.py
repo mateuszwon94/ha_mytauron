@@ -3,22 +3,27 @@
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from itertools import chain, islice
 from io import BytesIO
 import logging
 
 from requests import RequestException
 from tauron_api import AuthenticationError, ParseError, PayerNotFoundError, TauronError, parsers
 from tauron_api.client import EP_INVOICE_LIST, PAGE_INVOICES
+from tauron_api.models import Document
 
 from ._vendor.pypdf import PdfReader
 from ._vendor.pypdf.errors import PyPdfError
-from .invoice_costs import CostBreakdown, extract_costs, extract_pdf_text
+from . import pdf_archive
+from .invoice_costs import CostBreakdown, ProsumerSummary, extract_costs, extract_pdf_text, extract_prosumer
 from .invoice_helpers import billing_period, match_corrected_invoice, match_usage_points
 
 _LOGGER = logging.getLogger(__name__)
+# Every read of a Tauron PDF logs long warnings about a missing optional font package.
+logging.getLogger(f"{__package__}._vendor.pypdf").setLevel(logging.ERROR)
 ARCHIVE_PAGE_SIZE = 20
 HISTORY_ATTEMPTS = 3
-PARSER_VERSION = 1
+PARSER_VERSION = 2
 FAILED_COST_RETRY_INTERVAL = timedelta(days=1)
 
 
@@ -51,6 +56,7 @@ class InvoiceAnalysis:
     period_start: date | None
     period_end: date | None
     costs: CostBreakdown | None
+    prosumer: ProsumerSummary | None = None
 
 
 @dataclass(frozen=True)
@@ -106,7 +112,10 @@ class HistoryResult:
 class TauronDataClient:
     """Collect data with a single synchronous SDK session."""
 
-    def __init__(self, client, cache: dict | None = None):
+    def __init__(self, client, cache: dict | None = None, pdf_folder: str | None = None, pdf_since: date | None = None):
+        self.pdf_folder = pdf_folder
+        self.pdf_since = pdf_since or date.min
+        self.pdf_folder_available = True
         self.client = client
         self.cache = cache if cache is not None else {}
         self.stopped = False
@@ -142,6 +151,9 @@ class TauronDataClient:
                         date.fromisoformat(cached["period_start"]) if cached["period_start"] else None,
                         date.fromisoformat(cached["period_end"]) if cached["period_end"] else None,
                         costs,
+                        ProsumerSummary(**{name: Decimal(value) if value is not None else None
+                                           for name, value in cached["prosumer"].items()})
+                        if cached.get("prosumer") else None,
                     )
             except (AttributeError, KeyError, TypeError, ValueError):
                 self.cache.pop(key, None)
@@ -151,14 +163,15 @@ class TauronDataClient:
                 return None
             matches = match_usage_points(text, point_numbers)
             period = billing_period(text)
-            costs = extract_costs(text, document.amount_gross)
+            prosumer = extract_prosumer(text)
+            costs = extract_costs(text, prosumer.gross if prosumer else document.amount_gross)
         except AuthenticationError:
             raise
         except (TauronError, RequestException, PyPdfError, OSError, ValueError):
             _LOGGER.warning("Unable to analyze an invoice PDF; will retry on the next update")
             return None
         analysis = InvoiceAnalysis(frozenset(matches), period[0] if period else None,
-                                   period[1] if period else None, costs)
+                                   period[1] if period else None, costs, prosumer)
         self.cache[key] = {
             "point_numbers": sorted(point_numbers), "matches": sorted(matches),
             "period_start": analysis.period_start.isoformat() if analysis.period_start else None,
@@ -168,6 +181,8 @@ class TauronDataClient:
                 "distribution": str(costs.distribution), "estimated_vat": costs.estimated_vat,
             } if costs else None,
             "costs_checked_at": datetime.now(timezone.utc).isoformat() if costs is None else None,
+            "prosumer": {name: str(value) if value is not None else None
+                         for name, value in vars(prosumer).items()} if prosumer else None,
         }
         return analysis
 
@@ -191,6 +206,63 @@ class TauronDataClient:
             "original_number": match_corrected_invoice(text, document.number, invoice_numbers),
         }
         return self.cache[key]
+
+    def _invoice_documents(self, payer_number: str, open_invoices: list | None):
+        """Return invoices, newest first, including open ones that the archive does not list yet."""
+        archived = self.client.iter_documents(payer_number, kind="invoice", page_size=ARCHIVE_PAGE_SIZE)
+        if not open_invoices:
+            return archived
+        # The archive is read lazily: a new invoice can only be missing from its first page.
+        first = list(islice(archived, ARCHIVE_PAGE_SIZE))
+        known = {document.number.strip() for document in first}
+        newest = max((document.issue_date for document in first if document.issue_date), default=date.min)
+        pending = []
+        for item in open_invoices:
+            kind = item.type.casefold()
+            if (not kind.startswith("faktura") or "korekt" in kind or not item.document_url
+                    or item.number.strip() in known or item.issue_date is None or item.issue_date < newest):
+                continue
+            pending.append(Document(
+                id=item.number, number=item.number.strip(), doc_type="FV", doc_group=None, kind=0,
+                kind_label=item.type, is_correction=False, amount_gross=item.amount_to_pay, amount_net=None,
+                issue_date=item.issue_date, due_date=item.due_date, consumption_kwh=None, status="Do zapłaty",
+                customer_number=payer_number, sod_id=None, url=item.document_url, details_url=None,
+            ))
+        pending.sort(key=lambda document: document.issue_date, reverse=True)
+        return chain(pending, first, archived)
+
+    def _save_pdfs(self, payer_number: str, open_invoices: list | None, point_numbers: list[str]) -> None:
+        """Save new invoices and corrections to the folder chosen in the options."""
+        if not self.pdf_folder:
+            return
+        folder = pdf_archive.available_folder(self.pdf_folder)
+        self.pdf_folder_available = folder is not None
+        if folder is None:
+            return
+        try:
+            documents = [document for document in chain(
+                self._invoice_documents(payer_number, open_invoices),
+                self.client.iter_documents(payer_number, kind="correction"),
+            ) if document.url and document.issue_date and document.issue_date >= self.pdf_since]
+        except AuthenticationError:
+            raise
+        except (TauronError, RequestException, OSError, ValueError) as error:
+            _LOGGER.warning("Unable to list invoices to save (%s); will retry on the next update", type(error).__name__)
+            return
+        for document in documents:
+            try:
+                if pdf_archive.is_saved(folder, document.number):
+                    continue
+                analysis = None if document.is_correction else self._analyze(payer_number, document, point_numbers)
+                name = pdf_archive.file_name(
+                    "Tauron korekta" if document.is_correction else "Tauron", document.number,
+                    analysis.period_start if analysis else None, analysis.period_end if analysis else None,
+                    document.issue_date)
+                pdf_archive.save(folder, name, self.client.download_document(document).content)
+            except AuthenticationError:
+                raise
+            except (TauronError, RequestException, OSError, ValueError) as error:
+                _LOGGER.warning("Unable to save an invoice PDF (%s); will retry on the next update", type(error).__name__)
 
     def _latest_corrections(self, payer_number: str, points: dict) -> dict[str, CorrectionData]:
         """Find the newest correction invoice of every point without failing the whole update."""
@@ -241,7 +313,11 @@ class TauronDataClient:
             point_numbers = [point.number for point in self.client.get_usage_points(payer.number) if point.number]
             if not point_numbers:
                 continue
-            for document in reversed(list(self.client.iter_documents(payer.number, kind="invoice"))):
+            try:
+                open_invoices = self.client.get_open_invoices(payer.number)
+            except (ParseError, PayerNotFoundError):
+                open_invoices = None
+            for document in reversed(list(self._invoice_documents(payer.number, open_invoices))):
                 if document.doc_type.upper() != "FV" or document.is_correction:
                     continue
                 analysis = self._analyze_archived(self._analyze, payer.number, document, point_numbers, force)
@@ -311,7 +387,8 @@ class TauronDataClient:
                 _LOGGER.warning("Usage-point details are unavailable for a Tauron payer")
                 usage_points = []
             points = {point.number: point for point in usage_points if point.number}
-            documents = self.client.iter_documents(payer.number, kind="invoice", page_size=ARCHIVE_PAGE_SIZE)
+            self._save_pdfs(payer.number, open_invoices, list(points))
+            documents = self._invoice_documents(payer.number, open_invoices)
             invoice = None
             point_invoices = {}
             unresolved = set(points)

@@ -12,7 +12,8 @@ from .sensor_data import correction_values, invoice_values
 AVERAGED_KEYS = frozenset({"invoice_period_days", "invoice_average_price"})
 HOUR = timedelta(hours=1)
 INVOICE_KEYS = ("invoice", "invoice_amount_net", "invoice_consumption", "invoice_period_days", "invoice_fixed",
-                "invoice_variable", "invoice_sales", "invoice_distribution", "invoice_average_price")
+                "invoice_variable", "invoice_sales", "invoice_distribution", "invoice_average_price",
+                "invoice_to_pay", "invoice_deposit_used", "invoice_exported")
 CORRECTION_KEYS = ("correction",)
 HISTORY_KEYS = frozenset((*INVOICE_KEYS, *CORRECTION_KEYS))
 
@@ -122,6 +123,7 @@ async def async_import_statistics_history(hass, entry, history) -> int:
     recorder = get_instance(hass)
     registry = er.async_get(hass)
     units = {"invoice_consumption": (UnitOfEnergy.KILO_WATT_HOUR, EnergyConverter),
+             "invoice_exported": (UnitOfEnergy.KILO_WATT_HOUR, EnergyConverter),
              "invoice_period_days": (UnitOfTime.DAYS, DurationConverter),
              "invoice_average_price": ("PLN/kWh", None)}
     imported = 0
