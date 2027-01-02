@@ -109,7 +109,7 @@ Historię mają włączone sensory liczbowe punktu poboru: kwoty, zużycie, licz
 Integracja może zapisywać nowe faktury i korekty do wybranego folderu, na przykład na dysku sieciowym (NAS). Domyślnie jest to wyłączone.
 
 1. Dysk sieciowy dodaj w **Ustawienia** > **System** > **Pamięć masowa**, z zastosowaniem „Multimedia”. Pojawi się jako `/media/nazwa`.
-2. W opcjach integracji zaznacz **Zapisuj faktury PDF do folderu**, a w następnym kroku wybierz folder i datę, od której zapisywać faktury.
+2. W opcjach integracji zaznacz **Zapisuj faktury PDF do folderu**, a w następnym kroku wybierz folder i datę, od której zapisywać faktury. Na dysku sieciowym użyj podfolderu, np. `/media/nazwa/prad`: gdy dysk się odłączy, podfolder zniknie i faktury nie trafią na dysk lokalny.
 
 Pliki mają nazwy takie jak `2026-01 Tauron E_AB_123456_0003_26.pdf`. Faktura, której numer jest już w nazwie dowolnego pliku PDF w folderze, jest pomijana. Gdy folder jest niedostępny, integracja pokazuje wpis w **Naprawach** i ponawia próbę przy następnym odświeżeniu, a sensory działają dalej.
 

@@ -58,8 +58,10 @@ async def async_remove_entry(hass, entry):
     from pathlib import Path
 
     from homeassistant.const import CONF_USERNAME
+    from homeassistant.helpers import issue_registry as ir
     from homeassistant.helpers.storage import Store
 
+    ir.async_delete_issue(hass, DOMAIN, f"pdf_folder_{entry.entry_id}")
     await Store(hass, 1, f"{DOMAIN}_invoices_{entry.entry_id}", private=True).async_remove()
     path = Path(session_path(hass, entry.data[CONF_USERNAME]))
     await hass.async_add_executor_job(lambda: path.unlink(missing_ok=True))

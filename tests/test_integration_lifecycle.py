@@ -464,6 +464,27 @@ class CoordinatorTests(unittest.TestCase):
         fetch.assert_called_with(True)
         self.assertEqual(result["sensors"], 9)
 
+    def test_removal_clears_the_pdf_folder_issue(self):
+        const = ModuleType("homeassistant.const")
+        const.CONF_USERNAME = "username"
+        helpers = ModuleType("homeassistant.helpers")
+        helpers.issue_registry = SimpleNamespace(async_delete_issue=Mock())
+        storage = ModuleType("homeassistant.helpers.storage")
+        storage.Store = Mock(return_value=SimpleNamespace(async_remove=AsyncMock()))
+
+        async def executor(function):
+            return function()
+
+        with TemporaryDirectory() as directory:
+            hass = SimpleNamespace(async_add_executor_job=executor,
+                                   config=SimpleNamespace(path=lambda *args: str(Path(directory).joinpath(*args))))
+            entry = SimpleNamespace(entry_id="entry", data={"username": "user"})
+            modules = {"homeassistant": ModuleType("homeassistant"), "homeassistant.const": const,
+                       "homeassistant.helpers": helpers, "homeassistant.helpers.storage": storage}
+            with patch.dict(sys.modules, modules):
+                asyncio.run(tauron.async_remove_entry(hass, entry))
+        helpers.issue_registry.async_delete_issue.assert_called_once_with(hass, "tauron", "pdf_folder_entry")
+
     def test_setup_unload_and_failed_platform_cleanup(self):
         const = ModuleType("homeassistant.const")
         const.Platform = SimpleNamespace(SENSOR="sensor", BUTTON="button")

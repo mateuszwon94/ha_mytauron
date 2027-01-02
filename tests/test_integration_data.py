@@ -14,6 +14,7 @@ from unittest.mock import Mock, patch
 from tauron_api import AuthenticationError, ParseError, TauronError
 from tauron_api.models import OpenInvoice
 
+from custom_components.tauron import pdf_archive
 from custom_components.tauron.data import TauronDataClient, explicitly_empty_invoices
 from custom_components.tauron.invoice_costs import CostBreakdown, ProsumerSummary
 from custom_components.tauron.sensor_data import payer_values
@@ -210,6 +211,20 @@ class TauronDataTests(unittest.TestCase):
         with TemporaryDirectory() as directory:
             TauronDataClient(self.client, None, directory).fetch()
             self.assertEqual([path.name for path in Path(directory).iterdir()], ["2026-02 Tauron FV_1.pdf"])
+
+    def test_read_only_pdf_folder_is_unavailable(self):
+        self.document.issue_date = date(2026, 2, 5)
+        with TemporaryDirectory() as directory, \
+             patch("custom_components.tauron.pdf_archive.TemporaryFile", side_effect=OSError("read-only")):
+            collector = TauronDataClient(self.client, None, directory)
+            self.assertIn("123", collector.fetch())
+            self.assertFalse(collector.pdf_folder_available)
+            self.assertEqual(list(Path(directory).iterdir()), [])
+
+    def test_share_lost_while_writing_does_not_raise(self):
+        with TemporaryDirectory() as directory, patch.object(Path, "write_bytes", side_effect=OSError("lost")), \
+             patch.object(Path, "unlink", side_effect=OSError("lost")):
+            self.assertFalse(pdf_archive.save(Path(directory), "Tauron.pdf", b"%PDF fake"))
 
     def test_missing_pdf_folder_keeps_the_data_and_is_not_created(self):
         with TemporaryDirectory() as directory:
